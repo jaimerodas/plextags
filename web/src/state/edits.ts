@@ -133,6 +133,33 @@ export function moveTag(
   return next;
 }
 
+/**
+ * Queue whatever turns each title's genres into its new list. A title that
+ * already has pending changes is left alone, so this never overwrites them.
+ */
+export function stageGenres(
+  edits: Edits,
+  items: Item[],
+  genres: Record<string, string[]>,
+): { edits: Edits; changed: number; skipped: number } {
+  let next = edits;
+  let changed = 0;
+  let skipped = 0;
+  for (const item of items) {
+    const want = genres[item.ratingKey];
+    if (!want) continue;
+    if (edits.has(item.ratingKey)) {
+      skipped++;
+      continue;
+    }
+    for (const g of item.genres)
+      if (!want.includes(g)) next = queueRemove(next, item, g, item.genres);
+    for (const g of want) next = queueAdd(next, item, g, item.genres);
+    if (next.has(item.ratingKey)) changed++;
+  }
+  return { edits: next, changed, skipped };
+}
+
 export function editCount(edits: Edits): number {
   let n = 0;
   for (const d of edits.values()) n += d.add.size + d.remove.size;

@@ -9,7 +9,8 @@ save.
 ![The channel guide, with the Musical genre open](docs/lineup.png)
 
 Everything runs on your own machine and talks directly to your Plex Media
-Server. Nothing is sent anywhere else.
+Server. The optional **Classify genres** command is the exception: it sends
+titles and synopses to outside services. See [Privacy and data](#privacy-and-data).
 
 ## Why it exists
 
@@ -31,8 +32,8 @@ the Plex agents do not overwrite your correction on the next metadata refresh.
 - **Staged edits** — every change waits in a pending list. Nothing touches Plex until
   you press Save, and one Save applies everything. Queued changes survive a
   page reload and a switch to another library.
-- **Wikipedia suggestions** — compare your genres against Wikidata and
-  Wikipedia, and accept or dismiss each suggestion.
+- **Automatic genres** — let a classifier pick one to three genres for every
+  title, then review the changes before you save.
 - **Locked corrections** — each write locks the field, so Plex agents keep
   your changes.
 - **Offline browsing** — read the cached library without a Plex sign-in.
@@ -87,9 +88,8 @@ npm run dev --prefix web                      # terminal 2
 ## Usage
 
 The list on the left shows every channel: genres first, then collections. The
-bar under a channel shows how many hours it holds. Sort the list by name, by
-hours, or by the number of suggestions to review. Click **Genres** or
-**Collections** to fold that group. If the bars show titles and not hours, use
+bar under a channel shows how many hours it holds. Sort the list by name or by
+hours. Click **Genres** or **Collections** to fold that group. If the bars show titles and not hours, use
 **Refresh library** in the ⋯ menu once.
 
 The search box finds titles and channels. Press `/` to jump to it.
@@ -122,37 +122,42 @@ Collections work like genre channels, with these differences:
 Smart collections show a "smart" badge and are read-only. The list of pending
 changes marks collection changes with a ⊞ prefix.
 
-### Suggestions from Wikipedia
+### Automatic genres
 
-Click **Refresh evidence** in the ⋯ menu once. In about 40 seconds for a few
-hundred titles, PlexTags downloads what Wikidata and the English Wikipedia say
-about every title's genre. After that everything is local.
+**Classify genres** in the ⋯ menu picks new genres for every title in the open
+library. It uses [Jev](https://docs.typesafe.ai), a paid classifier from
+TypeSafe. A run costs about two cents for a few hundred titles.
 
-Each channel then shows the titles that belong in it and the titles that do
-not, with the Wikipedia lead sentence next to them, so you can judge instead of
-trust. **Add** and **Remove** queue the change with your other edits.
-**Dismiss** and **Keep** hide that suggestion for good. Sort the channels by
-**Most to review** to work through all of them.
+1. Create a key at https://console.typesafe.ai/keys.
+2. Add the line `TYPESAFE_API_KEY=<your key>` to `data/keys.env`.
+3. Click **Classify genres**. The first run takes about 30 seconds for a few
+   hundred titles, because it also downloads genre data from Wikidata and the
+   English Wikipedia. Later runs take a few seconds.
+4. Review the changes on the **Review changes** page, which opens by itself.
+   Click **Keep mine** to drop the changes to a title, or click the title to
+   change a single genre.
+5. Click **Save to Plex**.
 
-The suggestions aim for one to three genres per title. **Too many genres**, at
-the top of the channel list, shows every title over that limit with the list it
-would end up with. The genres that Wikipedia puts in its opening sentence rank
-highest, then the ones that both sources list. A tie is marked as a close call.
-Family and Animation are never cut to meet the limit. A title that already has
-three genres gets a swap instead of a fourth genre.
+Every title gets one to three genres from a fixed list of 16: Action,
+Adventure, Animation, Comedy, Crime, Drama, Family, Fantasy, Musical, Mystery,
+Romance, Science Fiction, Thriller, Food, Sport, and Unscripted. All other
+genres are removed. To change the list, edit `server/classify.py`.
 
-The suggestions are also conservative. An addition needs both sources
-to agree. A removal needs both sources present, specific, and silent on the
-tag. A removal is never offered if it would leave a title with no genres, or
-for genres that Wikidata does not record (Wikidata calls *Cars* "buddy,
-comedy, flashback" and never "family film", which does not make Family wrong).
+CAUTION: The command also replaces genres that you corrected by hand, and the
+lock in Plex does not prevent that. A title that already has pending genre
+changes is skipped. If Jev gets a title wrong, click **Keep mine** before you save.
+The next run proposes the same change again.
 
 ## Privacy and data
 
-- The app talks to your Plex server and, for suggestions, to the public
-  Wikidata and Wikipedia APIs. It sends only IMDb ids and article titles to
-  those APIs — never your Plex token or account data.
-- Your Plex token and all caches stay in `data/`, which is gitignored.
+- The app talks to your Plex server and, to sign in, to plex.tv.
+- **Classify genres** sends IMDb ids and article titles to the public Wikidata
+  and Wikipedia APIs. It sends the title, year, type, synopsis, and Wikipedia
+  genre data of every title in the library to TypeSafe, the company that runs
+  Jev. It never sends your Plex token or account data. If you do not use the
+  command, nothing is sent.
+- Your Plex token, your Jev key, and all caches stay in `data/`, which is
+  gitignored.
 - TLS verification is off for the Plex server connection, because local
   servers use plex.direct or self-signed certificates. This app is meant for
   LAN use.
@@ -199,22 +204,22 @@ bin/dev               dev launcher — installs deps, runs both servers
 plex_genres.py        standalone CLI (stdlib only) — the original tool
 
 server/               FastAPI backend
-  main.py             HTTP routes; background refresh jobs
+  main.py             HTTP routes; background refresh and classify jobs
   plex.py             Plex API client (auth, discovery, fetch, edits)
-  evidence.py         Wikidata/Wikipedia genre evidence, batched and cached
+  classify.py         genre list, questions for Jev, and the picking rules
+  evidence.py         Wikidata/Wikipedia genre data, batched and cached
   store.py            local JSON persistence in data/
 web/                  React + TypeScript + Vite frontend
   src/App.tsx         top-level state and screen routing
   src/api.ts          typed fetch wrappers for the backend
   src/state/edits.ts  pending-edit model and the tag->channel grouping
   src/state/collections.ts  staged collection operations and their rules
-  src/state/guide.ts  the channel list: sizes, suggestions, and sorting
+  src/state/guide.ts  the channel list: sizes and sorting
   src/state/staged.ts  keeps staged work across reloads and library loads
   src/views/          Auth, Guide, ChannelPane, TitleEditor, EditsTray, and small parts
-study/                offline audit of Plex genres vs Wikidata/Wikipedia
 
 data/                 gitignored: config.json (client id, Plex token, chosen
-                      server) and library_<section>.json caches
+                      server), keys.env (Jev key), and the caches
 docs/                 screenshots for this README
 ```
 

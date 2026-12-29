@@ -163,6 +163,7 @@ def fetch_items(server_url: str, client_id: str, token: str, section: str,
         genres = [g["tag"] for g in entry.get("Genre", [])]
         collections = [c["tag"] for c in entry.get("Collection", [])]
         ids: dict[str, str] = {}
+        synopsis = ""
         locked = False
         complete = False
         # Retry before giving up: falling back to the bulk entry silently yields
@@ -177,6 +178,7 @@ def fetch_items(server_url: str, client_id: str, token: str, section: str,
                         genres = [g["tag"] for g in meta[0].get("Genre", [])]
                         collections = [c["tag"] for c in meta[0].get("Collection", [])]
                         ids = _external_ids(meta[0])
+                        synopsis = meta[0].get("summary") or ""
                         locked = any(f.get("name") == "genre" and f.get("locked")
                                      for f in meta[0].get("Field", []))
                         complete = True
@@ -192,8 +194,9 @@ def fetch_items(server_url: str, client_id: str, token: str, section: str,
             "minutes": _minutes(entry),
             "genres": genres,
             "collections": collections,
+            "synopsis": synopsis,
             # Both come free with the metadata call above. `ids` is what lets an
-            # item be joined to outside sources (see study/); `locked` marks a
+            # item be joined to outside sources (see evidence.py); `locked` marks a
             # genre list a human already corrected. `complete` is False when the
             # detail fetch failed, i.e. these genres may be the truncated ones.
             "ids": ids,

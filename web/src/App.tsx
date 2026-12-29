@@ -4,22 +4,22 @@ import {
   ApiError,
   ApplyResult,
   AuthStatus,
-  Dismissed,
-  EvidenceJob,
+  ClassifyJob,
   Item,
   Library,
   RefreshJob,
   Section,
-  Suggestion,
 } from "./api";
 import {
   buildChannels,
+  clearItem,
   Edits,
   editCount,
   emptyEdits,
   moveTag,
   queueAdd,
   queueRemove,
+  stageGenres,
   toPayload,
 } from "./state/edits";
 import {
@@ -43,15 +43,8 @@ import {
   channelKey,
   type ChannelKind,
   type GuideChannel,
-  TRIM_KEY,
+  REVIEW_KEY,
 } from "./state/guide";
-import {
-  accept,
-  cutsOf,
-  type LiveSuggestion,
-  liveFor,
-  visibleFor,
-} from "./state/suggestions";
 import { ServerPicker, SignIn } from "./views/Auth";
 import { ChannelPane } from "./views/ChannelPane";
 import { Combo } from "./views/Combo";
@@ -59,8 +52,8 @@ import { Dialog, MergeDialog, NameDialog } from "./views/Dialog";
 import { EditsTray } from "./views/EditsTray";
 import { Guide } from "./views/Guide";
 import { Popover } from "./views/Popover";
+import { ReviewPane } from "./views/ReviewPane";
 import { TitleEditor } from "./views/TitleEditor";
-import { TrimPane } from "./views/TrimPane";
 
 const OFFLINE_SECTIONS: Section[] = [
   { id: "seed-movie", kind: "movie", title: "Movies (cached)" },
@@ -71,7 +64,7 @@ interface Toast {
   text: string;
   undo: () => void;
   /** A bulk change can only be undone while nothing was edited after it. */
-  edits?: Edits;
+  edits: Edits;
 }
 
 const genresOf = (item: Item) => item.genres;
@@ -99,11 +92,10 @@ export default function App() {
   >(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const [suggestions, setSuggestions] = useState<Record<string, Suggestion>>({});
-  const [dismissed, setDismissed] = useState<Dismissed>({});
-  const [evidenceCount, setEvidenceCount] = useState(0);
-  const [evJob, setEvJob] = useState<EvidenceJob | null>(null);
-  const evPollRef = useRef<number | undefined>(undefined);
+  const [classifyJob, setClassifyJob] = useState<ClassifyJob | null>(null);
+  /** A finished job, waiting to be staged against the state of that moment. */
+  const [classified, setClassified] = useState<ClassifyJob | null>(null);
+  const classifyPollRef = useRef<number | undefined>(undefined);
 
   const [job, setJob] = useState<RefreshJob | null>(null);
   const [saving, setSaving] = useState(false);
@@ -120,25 +112,13 @@ export default function App() {
     }
   }, []);
 
-  const loadEvidence = useCallback(async () => {
-    try {
-      const e = await api.evidence();
-      setSuggestions(e.suggestions);
-      setDismissed(e.dismissed);
-      setEvidenceCount(e.count);
-    } catch {
-      /* evidence is optional — the app works fully without it */
-    }
-  }, []);
-
   useEffect(() => {
     loadStatus();
-    loadEvidence();
     return () => {
       window.clearInterval(pollRef.current);
-      window.clearInterval(evPollRef.current);
+      window.clearInterval(classifyPollRef.current);
     };
-  }, [loadStatus, loadEvidence]);
+  }, [loadStatus]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -241,63 +221,54 @@ export default function App() {
     pollJob(section, onDone);
   }
 
-  async function startEvidenceRefresh() {
+  async function startClassify() {
+    if (!section) return;
     setBanner(null);
-    setEvJob(await api.evidenceRefreshStart());
-    window.clearInterval(evPollRef.current);
-    evPollRef.current = window.setInterval(async () => {
-      const j = await api.evidenceRefreshStatus();
-      setEvJob(j);
-      if (!j.running) {
-        window.clearInterval(evPollRef.current);
-        setEvJob(null);
-        if (j.error) setBanner(`Wikipedia lookup failed: ${j.error}`);
-        else {
-          await loadEvidence();
-          setBanner("Wikipedia data updated ✓");
-        }
-      }
+    try {
+      setClassifyJob(await api.classifyStart(section.id, section.kind));
+    } catch (e) {
+      setBanner(`Classify failed: ${e instanceof Error ? e.message : e}`);
+      return;
+    }
+    window.clearInterval(classifyPollRef.current);
+    classifyPollRef.current = window.setInterval(async () => {
+      const j = await api.classifyStatus(section.id);
+      setClassifyJob(j);
+      if (j.running) return;
+      window.clearInterval(classifyPollRef.current);
+      setClassifyJob(null);
+      if (j.error) setBanner(`Classify failed: ${j.error}`);
+      else setClassified(j);
     }, 700);
   }
 
-  async function onDismiss(
-    item: Item,
-    genres: string[],
-    direction: "add" | "remove",
-  ) {
-    // Optimistic: the row should vanish on click, not after a round trip.
-    setDismissed((d) => {
-      const cur = d[item.ratingKey] ?? { add: [], remove: [] };
-      return {
-        ...d,
-        [item.ratingKey]: { ...cur, [direction]: [...cur[direction], ...genres] },
-      };
-    });
-    const names = genres.join(", ");
-    try {
-      let saved = dismissed;
-      for (const g of genres)
-        saved = await api.dismiss(item.ratingKey, g, direction);
-      setDismissed(saved);
-      setToast({
-        text:
-          direction === "add"
-            ? `${item.title} will not be suggested for ${names} again.`
-            : `${item.title} stays in ${names}.`,
-        undo: async () => {
-          try {
-            for (const g of genres)
-              saved = await api.undismiss(item.ratingKey, g, direction);
-            setDismissed(saved);
-          } catch (e) {
-            setBanner(`Could not undo: ${e instanceof Error ? e.message : e}`);
-          }
-        },
-      });
-    } catch (e) {
-      setBanner(`Could not save dismissal: ${e instanceof Error ? e.message : e}`);
+  // An effect and not the poll itself, which would stage against the edits and
+  // the library from when the job started.
+  useEffect(() => {
+    if (!classified) return;
+    setClassified(null);
+    const { edits: next, changed, skipped } = stageGenres(
+      edits,
+      items,
+      classified.genres ?? {},
+    );
+    if (changed > 0) {
+      bulkEdit(next, `New genres for ${plural(changed, "title")}.`);
+      setOpenKey(REVIEW_KEY);
     }
-  }
+    const failed = classified.failed ?? [];
+    setBanner(
+      [
+        changed > 0
+          ? `Classified: ${plural(changed, "title")} with new genres. Review the changes, then save.`
+          : "Classified: no title needs new genres.",
+        skipped > 0 && `Skipped ${plural(skipped, "title")} with pending changes.`,
+        failed.length > 0 && `No answer for ${failed.join(", ")}.`,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }, [classified]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function confirmDiscard(): boolean {
     const n = totalEditCount;
@@ -327,32 +298,6 @@ export default function App() {
   function bulkEdit(next: Edits, text: string) {
     setEdits(next);
     setToast({ text, undo: () => setEdits(edits), edits: next });
-  }
-
-  function onAccept(titles: Item[], genre: string, direction: "add" | "remove") {
-    const next = titles.reduce(
-      (e, item) => accept(e, item, live.get(item.ratingKey), genre, direction),
-      edits,
-    );
-    if (titles.length === 1) setEdits(next);
-    else
-      bulkEdit(
-        next,
-        direction === "add"
-          ? `Added ${plural(titles.length, "title")} to ${genre}.`
-          : `Removed ${plural(titles.length, "title")} from ${genre}.`,
-      );
-  }
-
-  function onTrim(titles: Item[]) {
-    let next = edits;
-    for (const item of titles)
-      for (const g of cutsOf(live.get(item.ratingKey)!))
-        next = queueRemove(next, item, g, item.genres);
-    bulkEdit(
-      next,
-      `Trimmed ${titles.length === 1 ? titles[0].title : plural(titles.length, "title")}.`,
-    );
   }
 
   /** Case-insensitive, because Plex matches tags that way. */
@@ -533,6 +478,8 @@ export default function App() {
     }
   }
 
+  /** The result belongs to this library, so it has to stay on screen. */
+  const busy = saving || !!classifyJob;
   const items = library?.items ?? [];
   const incomplete = items.filter((i) => i.complete === false).length;
   const channels = useMemo(
@@ -553,23 +500,12 @@ export default function App() {
     () => channels.map((c) => c.name),
     [channels],
   );
-  const live = useMemo(() => {
-    const m = new Map<string, LiveSuggestion>();
-    for (const i of items) {
-      const v = visibleFor(i, suggestions[i.ratingKey], edits, dismissed);
-      if (v) m.set(i.ratingKey, v);
-    }
-    return m;
-  }, [items, suggestions, edits, dismissed]);
   const guide = useMemo(
-    () => buildGuide(channels, collectionChannels, items, live),
-    [channels, collectionChannels, items, live],
+    () => buildGuide(channels, collectionChannels),
+    [channels, collectionChannels],
   );
-  const overLimit = items.filter((i) => {
-    const s = live.get(i.ratingKey);
-    return s?.over && cutsOf(s).length > 0;
-  });
-  const trimming = openKey === TRIM_KEY;
+  const toReview = items.filter((i) => edits.has(i.ratingKey));
+  const reviewing = openKey === REVIEW_KEY;
   const opened = guide.find((c) => c.key === openKey);
   // A phone shows the list until a channel is picked; a wide window always
   // has room for one, so it starts with the first.
@@ -627,7 +563,7 @@ export default function App() {
   }
 
   return (
-    <div className={`app ${opened || trimming ? "opened" : ""}`}>
+    <div className={`app ${opened || reviewing ? "opened" : ""}`}>
       <header className="topbar">
         <h1 className="logo">
           Plex<span>Tags</span>
@@ -636,7 +572,7 @@ export default function App() {
           className="library"
           aria-label="Library"
           value={section?.id}
-          disabled={saving}
+          disabled={busy}
           onChange={(e) => switchSection(e.target.value)}
         >
           {sections?.map((s) => (
@@ -652,9 +588,10 @@ export default function App() {
           find={search}
           inputRef={searchRef}
         />
-        {evJob && (
+        {classifyJob && (
           <span className="pulse progress">
-            {evJob.note ?? "Working…"} {evJob.total ? `${evJob.done}/${evJob.total}` : ""}
+            {classifyJob.note ?? "Classifying…"}{" "}
+            {classifyJob.total ? `${classifyJob.done}/${classifyJob.total}` : ""}
           </span>
         )}
         {job && (
@@ -697,20 +634,16 @@ export default function App() {
               </button>
               <button
                 onClick={() => {
-                  startEvidenceRefresh();
+                  startClassify();
                   close();
                 }}
-                disabled={offline || saving || !library || !!evJob}
-                title={
-                  evidenceCount
-                    ? `Check Wikidata and Wikipedia again (${evidenceCount} titles cached)`
-                    : "Download genre data from Wikidata and Wikipedia"
-                }
+                disabled={offline || busy || !library || !!job}
+                title="Let Jev pick the genres of every title, for you to review before you save"
               >
-                Refresh evidence
+                Classify genres
               </button>
               <button
-                disabled={saving}
+                disabled={busy}
                 onClick={async () => {
                   if (!offline) await api.logout();
                   setOffline(false);
@@ -763,42 +696,38 @@ export default function App() {
       {library && (
         <Guide
           guide={guide}
-          selected={trimming ? TRIM_KEY : current?.key}
-          trimCount={overLimit.length}
+          selected={reviewing ? REVIEW_KEY : current?.key}
+          reviewCount={toReview.length}
           onSelect={setOpenKey}
           onNew={(kind) => setDialog({ type: "new", kind })}
         />
       )}
-      {library && trimming && (
+      {library && reviewing && (
         <main>
-          <TrimPane
-            items={overLimit}
-            live={live}
+          <ReviewPane
+            items={toReview}
             edits={edits}
-            onAccept={onTrim}
-            onKeep={(i) => onDismiss(i, cutsOf(live.get(i.ratingKey)!), "remove")}
+            onKeep={(i) =>
+              bulkEdit(clearItem(edits, i.ratingKey), `${i.title} keeps its genres.`)
+            }
             onOpenTitle={openTitle}
             onBack={() => setOpenKey(null)}
           />
         </main>
       )}
-      {library && current && !trimming && (
+      {library && current && !reviewing && (
         // Keyed, so each channel opens at its top with a clear filter.
         <main key={current.key}>
           <ChannelPane
             channel={current}
             items={items}
             edits={edits}
-            live={live}
-            hasEvidence={evidenceCount > 0}
             onAdd={(i) =>
               (current.kind === "genre" ? onAdd : onCollAdd)(i, current.name)
             }
             onRemove={(i) =>
               (current.kind === "genre" ? onRemove : onCollRemove)(i, current.name)
             }
-            onAccept={(titles, dir) => onAccept(titles, current.name, dir)}
-            onDismiss={(i, dir) => onDismiss(i, [current.name], dir)}
             onOpenTitle={openTitle}
             onRename={() => setDialog({ type: "rename", channel: current })}
             onMerge={() => setDialog({ type: "merge", channel: current })}
@@ -816,17 +745,8 @@ export default function App() {
           item={title}
           edits={edits}
           allGenres={allGenres}
-          suggestion={liveFor(
-            title,
-            suggestions[title.ratingKey],
-            edits,
-            dismissed,
-          )}
-          hasEvidence={evidenceCount > 0}
           onAdd={onAdd}
           onRemove={onRemove}
-          onAccept={onAccept}
-          onDismiss={onDismiss}
           collectionEdits={collectionEdits}
           collections={collections}
           stagedCreates={collectionOps.create}
@@ -887,7 +807,7 @@ export default function App() {
       )}
 
       <div className="toast" role="status">
-        {toast && (!toast.edits || toast.edits === edits) && (
+        {toast && toast.edits === edits && (
           <>
             <span>{toast.text}</span>
             <button

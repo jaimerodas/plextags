@@ -3,23 +3,16 @@ import type { Item } from "../api";
 import type { CollectionChannel } from "../state/collections";
 import { effectiveTags, type ChannelEntry, type Edits } from "../state/edits";
 import type { GuideChannel } from "../state/guide";
-import type { LiveSuggestion } from "../state/suggestions";
 import { Combo } from "./Combo";
 
-type Direction = "add" | "remove";
 type Filter = "all" | "only" | "locked";
 
 interface Props {
   channel: GuideChannel;
   items: Item[];
   edits: Edits;
-  live: Map<string, LiveSuggestion>;
-  hasEvidence: boolean;
   onAdd: (item: Item) => void;
   onRemove: (item: Item) => void;
-  /** Accept a suggestion for one title or for many. */
-  onAccept: (items: Item[], direction: Direction) => void;
-  onDismiss: (item: Item, direction: Direction) => void;
   onOpenTitle: (item: Item) => void;
   onRename: () => void;
   onMerge: () => void;
@@ -29,7 +22,7 @@ interface Props {
   onBack: () => void;
 }
 
-/** One open channel: what the sources would change about it, then its titles. */
+/** One open channel and its titles. */
 export function ChannelPane(props: Props) {
   const { channel, items, edits, onAdd, onRemove, onOpenTitle } = props;
   const { coll } = channel;
@@ -111,16 +104,6 @@ export function ChannelPane(props: Props) {
               onSave={(text) => props.onSummary(coll, text)}
             />
           )}
-          {!coll && !props.hasEvidence && (
-            <p className="tip">
-              Use Refresh evidence in the ⋯ menu to get suggestions from
-              Wikipedia. It takes about a minute for the whole library.
-            </p>
-          )}
-
-          <SuggestionBlock {...props} titles={channel.join} direction="add" others={others} />
-          <SuggestionBlock {...props} titles={channel.leave} direction="remove" others={others} />
-
           <div className="tools">
             <div className="segments" role="group" aria-label="Filter titles">
               {(
@@ -189,80 +172,6 @@ export function ChannelPane(props: Props) {
         </>
       )}
     </>
-  );
-}
-
-function SuggestionBlock(
-  props: Props & {
-    titles: Item[];
-    direction: Direction;
-    others: (item: Item) => string[];
-  },
-) {
-  const { titles, direction, channel, live, others } = props;
-  if (titles.length === 0) return null;
-  const adding = direction === "add";
-  // Close calls need a look each, so "all" leaves them out.
-  const sure = titles.filter(
-    (i) => adding || !live.get(i.ratingKey)?.close.includes(channel.name),
-  );
-  return (
-    <section className="suggested">
-      <div className="suggested-head">
-        <h3>
-          {adding ? "Suggested to join" : "Suggested to leave"} ({titles.length})
-        </h3>
-        {sure.length > 1 && (
-          <button className="text" onClick={() => props.onAccept(sure, direction)}>
-            {adding ? "Add all" : sure.length < titles.length ? "Remove the clear" : "Remove all"}{" "}
-            {sure.length}
-          </button>
-        )}
-      </div>
-      <div className="suggested-list">
-        {titles.map((item) => {
-          const s = live.get(item.ratingKey);
-          const replaces = adding ? s?.swap[channel.name] : undefined;
-          const trimmed = !adding && s?.trim.includes(channel.name);
-          const action = replaces ? "Swap" : adding ? "Add" : "Remove";
-          return (
-            <div className="suggested-row" key={item.ratingKey}>
-              <div>
-                <button className="title" onClick={() => props.onOpenTitle(item)}>
-                  {item.title}
-                </button>{" "}
-                <span className="year">{item.year}</span>
-                {/* The raw labels explain a suggestion that looks wrong. */}
-                <p title={s?.raw.join(", ")}>
-                  {adding ? "Now in" : "Also in"} {others(item).join(", ") || "no other genre"}.{" "}
-                  {replaces && `Would replace ${replaces}. `}
-                  {trimmed && `Over ${s?.limit} genres${s?.close.includes(channel.name) ? ", a close call" : ", and the others have more support"}. `}
-                  {s?.why
-                    ? `Wikipedia calls it “${s.why}”.`
-                    : adding
-                      ? "Both sources list it."
-                      : !trimmed && "Neither source supports it."}
-                </p>
-              </div>
-              <button
-                className={adding ? "accept add" : "accept remove"}
-                aria-label={`${action} ${item.title}`}
-                onClick={() => props.onAccept([item], direction)}
-              >
-                {action}
-              </button>
-              <button
-                className="text"
-                aria-label={`${adding ? "Dismiss" : "Keep"} ${item.title} in ${channel.label}`}
-                onClick={() => props.onDismiss(item, direction)}
-              >
-                {adding ? "Dismiss" : "Keep"}
-              </button>
-            </div>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 

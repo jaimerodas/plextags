@@ -1,8 +1,8 @@
 import { useState, type KeyboardEvent } from "react";
 import {
+  REVIEW_KEY,
   sizeOf,
   sortGuide,
-  TRIM_KEY,
   type ChannelKind,
   type GuideChannel,
   type GuideSort,
@@ -11,8 +11,8 @@ import {
 interface Props {
   guide: GuideChannel[];
   selected: string | undefined;
-  /** Titles over the genre limit that have a cut to propose. */
-  trimCount: number;
+  /** Titles with pending genre changes. */
+  reviewCount: number;
   onSelect: (key: string) => void;
   onNew: (kind: ChannelKind) => void;
 }
@@ -22,10 +22,8 @@ const GROUPS: { kind: ChannelKind; label: string }[] = [
   { kind: "collection", label: "Collections" },
 ];
 
-const toReview = (c: GuideChannel) => c.join.length + c.leave.length;
-
 /** The channel list. Up and down move between channels, like a cable guide. */
-export function Guide({ guide, selected, trimCount, onSelect, onNew }: Props) {
+export function Guide({ guide, selected, reviewCount, onSelect, onNew }: Props) {
   const [sort, setSort] = useState<GuideSort>("name");
   const [folded, setFolded] = useState<ReadonlySet<ChannelKind>>(new Set());
   const size = sizeOf(guide);
@@ -59,24 +57,21 @@ export function Guide({ guide, selected, trimCount, onSelect, onNew }: Props) {
           <option value="name">A to Z</option>
           <option value="most">Most {unit}</option>
           <option value="least">Fewest {unit}</option>
-          <option value="review">Most to review</option>
         </select>
       </label>
-      {(trimCount > 0 || selected === TRIM_KEY) && (
+      {(reviewCount > 0 || selected === REVIEW_KEY) && (
         <button
-          data-key={TRIM_KEY}
+          data-key={REVIEW_KEY}
           className="channel"
-          aria-current={selected === TRIM_KEY ? "true" : undefined}
-          onClick={() => onSelect(TRIM_KEY)}
+          aria-current={selected === REVIEW_KEY ? "true" : undefined}
+          onClick={() => onSelect(REVIEW_KEY)}
         >
-          <strong>Too many genres</strong>
-          <i />
-          <span className="count">{trimCount}</span>
+          <strong>Review changes</strong>
+          <span className="count">{reviewCount}</span>
         </button>
       )}
       {GROUPS.map(({ kind, label }) => {
         const channels = sorted.filter((c) => c.kind === kind);
-        const review = channels.reduce((n, c) => n + toReview(c), 0);
         const open = !folded.has(kind);
         return (
           <section key={kind}>
@@ -87,7 +82,6 @@ export function Guide({ guide, selected, trimCount, onSelect, onNew }: Props) {
                     <path d="M3 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" />
                   </svg>
                   {label} <span>{channels.length}</span>
-                  {!open && review > 0 && <ReviewBadge n={review} />}
                 </button>
               </h2>
               <button className="text" aria-label={`New ${kind}`} onClick={() => onNew(kind)}>
@@ -109,7 +103,6 @@ export function Guide({ guide, selected, trimCount, onSelect, onNew }: Props) {
                     onClick={() => onSelect(c.key)}
                   >
                     <strong>{c.label}</strong>
-                    {toReview(c) > 0 ? <ReviewBadge n={toReview(c)} /> : <i />}
                     <span className="count">{c.count}</span>
                     <span className="size">
                       <span style={{ width: `${(size(c) / max) * 100}%` }} />
@@ -121,14 +114,5 @@ export function Guide({ guide, selected, trimCount, onSelect, onNew }: Props) {
         );
       })}
     </nav>
-  );
-}
-
-function ReviewBadge({ n }: { n: number }) {
-  return (
-    <em>
-      {n}
-      <small> to review</small>
-    </em>
   );
 }

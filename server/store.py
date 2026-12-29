@@ -41,50 +41,24 @@ def save_config(cfg: dict) -> None:
 
 
 EVIDENCE_PATH = DATA_DIR / "evidence.json"
-DISMISSED_PATH = DATA_DIR / "dismissed.json"
 
 
 def library_path(section_id: str) -> Path:
     return DATA_DIR / f"library_{section_id}.json"
 
 
-# ------------------------------------------------------------------ evidence
+def load_evidence() -> dict[str, dict]:
+    """{imdb id: {"phrase", "labels"}}, see evidence.py.
 
-def load_evidence() -> dict:
-    return _load_json(EVIDENCE_PATH) or {"fetchedAt": None, "items": {}}
-
-
-def save_evidence(data: dict) -> None:
-    _save_json(EVIDENCE_PATH, data)
-
-
-# ---------------------------------------------------------------- dismissals
-
-def load_dismissed() -> dict:
-    """{ratingKey: {"add": [...], "remove": [...]}} — suggestions turned down.
-
-    Without this every suggestion you disagree with comes back on every visit,
-    which turns the feature into nagging.
+    Keyed by IMDb id, because a ratingKey means another title on another server.
     """
-    return _load_json(DISMISSED_PATH) or {}
+    data = _load_json(EVIDENCE_PATH) or {}
+    # Files from before the classifier have another shape; those start over.
+    return {} if "fetchedAt" in data else data
 
 
-def dismiss(rating_key: str, genre: str, direction: str) -> dict:
-    data = load_dismissed()
-    entry = data.setdefault(rating_key, {"add": [], "remove": []})
-    if genre not in entry[direction]:
-        entry[direction].append(genre)
-    _save_json(DISMISSED_PATH, data)
-    return data
-
-
-def undismiss(rating_key: str, genre: str, direction: str) -> dict:
-    data = load_dismissed()
-    entry = data.get(rating_key, {}).get(direction, [])
-    if genre in entry:
-        entry.remove(genre)
-    _save_json(DISMISSED_PATH, data)
-    return data
+def save_evidence(data: dict[str, dict]) -> None:
+    _save_json(EVIDENCE_PATH, data)
 
 
 def load_library(section_id: str, kind: str | None = None) -> dict | None:

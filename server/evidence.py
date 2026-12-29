@@ -1,114 +1,154 @@
-"""Outside-source genre evidence for the library, cached for the app to serve.
+"""What Wikidata and Wikipedia say about each title's genre, for the classifier.
 
-What this stores is deliberately *not* "remove Crime from Ace Ventura". It stores
-what Wikidata and Wikipedia say about each title, normalised into Plex's
-vocabulary. Suggestions are derived from that at render time by diffing against
-the item's CURRENT genres, so accepting an edit or refreshing from Plex makes the
-suggestion correct itself instead of going stale.
+Two facts per title: the Wikidata genre labels, and the genre phrase from the
+first sentence of the Wikipedia article ("American television sitcom"). Both are
+kept as written. What they mean for a genre list is up to the classifier.
 
-Everything about *judgement* — what "space opera" implies, which genres can't be
-argued away by silence — lives in study/normalize.py and is shared with the
-offline study, so the two can't drift.
-
-Fetching is always batched across the whole library: per-item lookups cost ~1s
-each and get rate-limited, while 100 ids per SPARQL query is ~10ms/item and 20
-articles per request is ~52ms/item. A full pull is ~40s for a few hundred titles.
+Fetching is always batched: per-item lookups cost ~1s each and get rate-limited,
+while 100 ids per SPARQL query is ~10ms/item and 20 articles per request is
+~52ms/item. A few hundred titles take ~40s.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Callable
-
-from study import wikidata, wikipedia
-from study.normalize import (MAX_GENRES, canon, evaluate, fit,
-                             terms_in_phrase, to_plex)
 
 Progress = Callable[[int, int, str], None]
 
+SPARQL = "https://query.wikidata.org/sparql"
+WIKIPEDIA = "https://en.wikipedia.org/w/api.php"
+# Wikimedia asks automated clients to identify themselves and stay polite.
+UA = "PlexTags/0.1 (https://github.com/jaimerodas/plextags)"
+IDS_PER_QUERY = 100
+ARTICLES_PER_REQUEST = 20  # rvprop=content makes these responses large
+THROTTLE = 1.5  # seconds between requests — full-wikitext batches get 429'd fast
 
-def _article_title(url: str | None) -> str | None:
-    if not url:
+QUERY = """
+SELECT ?imdb ?genreLabel ?article WHERE {
+  VALUES ?imdb { %s }
+  ?item wdt:P345 ?imdb .
+  OPTIONAL { ?item wdt:P136 ?genre . }
+  OPTIONAL {
+    ?article schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> .
+  }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+}
+"""
+
+
+def _get_json(req: urllib.request.Request, timeout: int, retries: int = 5) -> dict:
+    """Backs off on 429, which both services return readily for large batches."""
+    for attempt in range(retries):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return json.load(r)
+        except OSError as e:  # HTTPError, URLError and timeouts
+            status = getattr(e, "code", None)
+            if attempt == retries - 1 or (status and status != 429 and status < 500):
+                raise
+            wait = e.headers.get("Retry-After") if status else None
+            time.sleep(int(wait) if wait and wait.isdigit() else 5 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+def _wikidata(imdb_ids: list[str]) -> dict[str, dict]:
+    """{imdb id: {"labels": [...], "article": title or None}}"""
+    values = " ".join(f'"{x}"' for x in imdb_ids)
+    body = urllib.parse.urlencode({"query": QUERY % values, "format": "json"})
+    req = urllib.request.Request(SPARQL, data=body.encode(), headers={
+        "User-Agent": UA, "Accept": "application/sparql-results+json"})
+    found: dict[str, dict] = {}
+    for row in _get_json(req, timeout=180)["results"]["bindings"]:
+        entry = found.setdefault(row["imdb"]["value"], {"labels": set(), "article": None})
+        if "article" in row:
+            slug = row["article"]["value"].rsplit("/", 1)[-1]
+            entry["article"] = urllib.parse.unquote(slug).replace("_", " ")
+        if label := row.get("genreLabel", {}).get("value"):
+            entry["labels"].add(label)
+    return found
+
+
+def _wikitext(titles: list[str]) -> dict[str, str]:
+    """Article source, keyed by the title that was asked for."""
+    query = urllib.parse.urlencode({
+        "action": "query", "prop": "revisions", "rvprop": "content",
+        "rvslots": "main", "titles": "|".join(titles), "redirects": 1,
+        "format": "json"})
+    req = urllib.request.Request(f"{WIKIPEDIA}?{query}", headers={"User-Agent": UA})
+    data = _get_json(req, timeout=60).get("query", {})
+    asked: dict[str, str] = {}
+    for key in ("normalized", "redirects"):
+        for r in data.get(key, []):
+            asked[r["to"]] = asked.get(r["from"], r["from"])
+    return {asked.get(p["title"], p["title"]): p["revisions"][0]["slots"]["main"]["*"]
+            for p in data.get("pages", {}).values() if "revisions" in p}
+
+
+def _strip_markup(s: str) -> str:
+    """Wikitext -> plain text, keeping the *display* side of piped links."""
+    s = re.sub(r"<!--.*?-->", " ", s, flags=re.S)
+    s = re.sub(r"<ref[^>]*/>|<ref.*?</ref>", " ", s, flags=re.S | re.I)
+    # List templates wrap the values we want; drop the wrapper, keep contents.
+    s = re.sub(r"\{\{\s*(plainlist|plain list|ubl|unbulleted list|hlist|flatlist)\s*\|",
+               " ", s, flags=re.I)
+    for _ in range(3):  # nested templates
+        s = re.sub(r"\{\{[^{}]*\}\}", " ", s)
+    s = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]|]*)\]\]", r"\1", s)
+    s = re.sub(r"\[https?://\S+\s+([^\]]*)\]", r"\1", s)
+    s = re.sub(r"</?[a-z][^>]*>", " ", s, flags=re.I)
+    s = s.replace("{{", " ").replace("}}", " ").replace("[[", " ").replace("]]", " ")
+    s = re.sub(r"''+", "", s)
+    return re.sub(r"[ \t]+", " ", s)
+
+
+def lead_phrase(text: str) -> str | None:
+    """The genre run from the lead sentence.
+
+    "The Princess and the Frog is a 2009 American animated musical fantasy
+    comedy film produced by ..." -> "2009 American animated musical fantasy
+    comedy".
+    """
+    body = _strip_markup(text)
+    body = re.sub(r"^\s*(\|.*)$", " ", body, flags=re.M)  # stray infobox rows
+    # The genre statement is in the lead, before the first section heading.
+    # Without this the regex happily matches "...is a the" deep in Reception.
+    body = re.split(r"\n\s*={2,}", body)[0]
+    m = re.search(r"\b(?:is|was)\s+(?:an?|the)\s+(.{0,200}?)\b"
+                  r"(films?|movies?|television series|TV series|television show|"
+                  r"series|sitcom|miniseries|serial|programme|program)\b",
+                  body, re.S | re.I)
+    if not m:
         return None
-    import urllib.parse
-    return urllib.parse.unquote(url.rsplit("/", 1)[-1]).replace("_", " ")
+    # "sitcom" ends the run like "film" does, but it is also the genre.
+    run = m.group(1) + (m.group(2) if m.group(2).lower() == "sitcom" else "")
+    phrase = re.sub(r"\s+", " ", run).strip(" ,;:-–—")
+    # A genre run has no punctuation in it; if we caught a clause, keep the tail.
+    phrase = re.split(r"[.;:()]", phrase)[-1].strip()
+    # Genre runs are short adjective strings; anything long is a parse miss.
+    return phrase if phrase and len(phrase.split()) <= 10 else None
 
 
-def build(items: list[dict], progress: Progress | None = None) -> dict:
-    """Fetch and normalise evidence for every item that has an IMDb id.
+def fetch(imdb_ids: list[str], progress: Progress) -> dict[str, dict]:
+    """{imdb id: {"phrase": str or None, "labels": [...]}}"""
+    wd: dict[str, dict] = {}
+    for i in range(0, len(imdb_ids), IDS_PER_QUERY):
+        progress(i, len(imdb_ids), "Reading Wikidata…")
+        wd |= _wikidata(imdb_ids[i:i + IDS_PER_QUERY])
 
-    `items` are library entries from plex.fetch_items (needing `ratingKey` and
-    `ids`). Returns {ratingKey: evidence} plus a `fetchedAt` stamp.
-    """
-    def step(done: int, total: int, note: str) -> None:
-        if progress:
-            progress(done, total, note)
+    titles = sorted({e["article"] for e in wd.values() if e["article"]})
+    text: dict[str, str] = {}
+    for i in range(0, len(titles), ARTICLES_PER_REQUEST):
+        progress(i, len(titles), "Reading Wikipedia…")
+        if i:
+            time.sleep(THROTTLE)
+        text |= _wikitext(titles[i:i + ARTICLES_PER_REQUEST])
 
-    with_imdb = [i for i in items if (i.get("ids") or {}).get("imdb")]
-    imdb_ids = sorted({i["ids"]["imdb"] for i in with_imdb})
-    total = len(imdb_ids) * 2 or 1  # two phases, for a sane progress bar
-
-    step(0, total, "Looking up Wikidata…")
-    wd = wikidata.fetch(imdb_ids)
-    step(len(imdb_ids), total, "Reading Wikipedia articles…")
-
-    titles = sorted({t for t in
-                     (_article_title((wd.get(i) or {}).get("article"))
-                      for i in imdb_ids) if t})
-    text = wikipedia.fetch_wikitext(titles)
-    step(len(imdb_ids) * 2, total, "Normalising…")
-
-    out: dict[str, dict] = {}
-    for item in with_imdb:
-        imdb = item["ids"]["imdb"]
-        w = wd.get(imdb) or {}
-        art = _article_title(w.get("article"))
-        raw_wp: list[str] = []
-        phrase = None
-        if art and art in text:
-            raw_wp = list(wikipedia.infobox_genres(text[art]))
-            phrase, _ = wikipedia.lead_genres(text[art])
-            raw_wp += terms_in_phrase(phrase)
-
-        wd_plex, wd_outside = to_plex(w.get("genres", []))
-        wp_plex, wp_outside = to_plex(raw_wp)
-        sources = sum(1 for s in (w.get("genres"), raw_wp) if s)
-        evidence = len({canon(g) for g in w.get("genres", [])} |
-                       {canon(g) for g in raw_wp})
-
-        out[item["ratingKey"]] = {
-            "wd": sorted(wd_plex),
-            "wp": sorted(wp_plex),
-            "outside": sorted(wd_outside | wp_outside),
-            "sources": sources,
-            "evidence": evidence,
-            # Shown in the UI so a suggestion can be judged rather than trusted.
-            "why": phrase,
-            "raw": sorted(w.get("genres", [])),
-            "article": w.get("article"),
-        }
-    return {"fetchedAt": time.time(), "items": out}
-
-
-def suggest(item: dict, ev: dict) -> dict:
-    """Suggestions for one item, against its current genres.
-
-    Kept server-side so the rules in study/normalize.py apply once, in one
-    language. The client only hides what is queued, dismissed, or no longer
-    needed to meet the limit.
-    """
-    genres = item.get("genres") or []
-    wd, wp = set(ev["wd"]), set(ev["wp"])
-    v = evaluate(set(genres), wd, wp, ev["sources"], ev["evidence"])
-    lead, _ = to_plex(terms_in_phrase(ev["why"]))
-    return {
-        **fit(genres, v, wd, wp, lead),
-        "limit": MAX_GENRES,
-        "remove": v["remove"],
-        "removeSoft": v["remove_soft"],
-        "outside": ev["outside"],
-        "why": ev["why"],
-        "article": ev["article"],
-        "raw": ev["raw"],
-        "agrees": v["agrees"],
-    }
+    return {imdb: {"phrase": lead_phrase(text.get(e["article"], "")),
+                   "labels": sorted(e["labels"])}
+            for imdb, e in wd.items()}

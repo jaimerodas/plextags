@@ -76,47 +76,12 @@ export interface ApplyResult {
   status: number | string;
 }
 
-/** What the outside sources imply for one title, already guard-filtered. */
-export interface Suggestion {
-  /** Additions there is room for under `limit`. */
-  add: string[];
-  /** Genres the sources contradict. */
-  remove: string[];
-  /** The most genres a title should have. */
-  limit: number;
-  /** Genres that are right but over the limit, weakest first. */
-  trim: string[];
-  /** The part of `trim` that only lost on a tie. */
-  close: string[];
-  /** Addition -> the weaker genre it would replace, for a title that is full. */
-  swap: Record<string, string>;
-  /** Genres outside sources under-assert (Family, Adventure) — shown, never auto-suggested. */
-  removeSoft: string[];
-  /** Real genres with no Plex equivalent, e.g. "spy", "neo-noir". */
-  outside: string[];
-  /** The Wikipedia lead phrase, so a suggestion can be judged not just trusted. */
-  why: string | null;
-  article: string | null;
-  raw: string[];
-  /** The outside sources know this title well and back every current genre. */
-  agrees: boolean;
-}
-
-export type Dismissed = Record<string, { add: string[]; remove: string[] }>;
-
-export interface EvidenceResponse {
-  fetchedAt: number | null;
-  count: number;
-  suggestions: Record<string, Suggestion>;
-  dismissed: Dismissed;
-}
-
-export interface EvidenceJob {
-  running: boolean;
-  done: number;
-  total: number;
-  error: string | null;
-  note: string | null;
+export interface ClassifyJob extends RefreshJob {
+  note?: string;
+  /** ratingKey -> the genre list the title should have. Set when the job is done. */
+  genres?: Record<string, string[]>;
+  /** Titles that got no answer. */
+  failed?: string[];
 }
 
 export interface EditPayload {
@@ -179,13 +144,10 @@ export const api = {
     req<RefreshJob>(`/api/sections/${sectionId}/refresh`, post({ kind })),
   refreshStatus: (sectionId: string) =>
     req<RefreshJob>(`/api/sections/${sectionId}/refresh`),
-  evidence: () => req<EvidenceResponse>("/api/evidence"),
-  evidenceRefreshStart: () => req<EvidenceJob>("/api/evidence/refresh", post()),
-  evidenceRefreshStatus: () => req<EvidenceJob>("/api/evidence/refresh"),
-  dismiss: (ratingKey: string, genre: string, direction: "add" | "remove") =>
-    req<Dismissed>("/api/dismissals", post({ ratingKey, genre, direction })),
-  undismiss: (ratingKey: string, genre: string, direction: "add" | "remove") =>
-    req<Dismissed>("/api/dismissals/undo", post({ ratingKey, genre, direction })),
+  classifyStart: (sectionId: string, kind: Kind) =>
+    req<ClassifyJob>(`/api/sections/${sectionId}/classify`, post({ kind })),
+  classifyStatus: (sectionId: string) =>
+    req<ClassifyJob>(`/api/sections/${sectionId}/classify`),
   apply: (
     sectionId: string,
     kind: Kind,

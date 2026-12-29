@@ -1,20 +1,14 @@
 import { useState } from "react";
 import type { Item, PlexCollection } from "../api";
 import type { Edits } from "../state/edits";
-import type { LiveSuggestion } from "../state/suggestions";
 import { Dialog } from "./Dialog";
-import { Suggestions } from "./Suggestions";
 
 interface Props {
   item: Item;
   edits: Edits;
   allGenres: string[];
-  suggestion: LiveSuggestion | null;
-  hasEvidence: boolean;
   onAdd: (item: Item, genre: string) => void;
   onRemove: (item: Item, genre: string) => void;
-  onAccept: (items: Item[], genre: string, direction: "add" | "remove") => void;
-  onDismiss: (item: Item, genres: string[], direction: "add" | "remove") => void;
   collectionEdits: Edits;
   collections: PlexCollection[];
   stagedCreates: string[];
@@ -27,12 +21,8 @@ export function TitleEditor({
   item,
   edits,
   allGenres,
-  suggestion,
-  hasEvidence,
   onAdd,
   onRemove,
-  onAccept,
-  onDismiss,
   collectionEdits,
   collections,
   stagedCreates,
@@ -170,13 +160,6 @@ export function TitleEditor({
           Add
         </button>
       </div>
-      <Suggestions
-        item={item}
-        suggestion={suggestion}
-        hasEvidence={hasEvidence}
-        onAccept={onAccept}
-        onDismiss={onDismiss}
-      />
     </Dialog>
   );
 }

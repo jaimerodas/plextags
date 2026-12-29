@@ -5,7 +5,6 @@ node_modules/
 web/dist/
 web/tsconfig.tsbuildinfo
 study/data/
-study/out/
 data/
 plex_*.csv
 plex_*.json

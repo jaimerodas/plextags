@@ -55,8 +55,9 @@ with a bare `python3`.
 
 There is no test runner and no linter. `staged.check.ts` and `guide.check.ts` in
 `web/src/state/` are standalone self-checks (`node <file>`). Run them after you
-change `staged.ts`, `guide.ts`, `suggestions.ts`, or `edits.ts`. After you change
-`study/normalize.py`, run `uv run python -m study.normalize_check`.
+change `staged.ts`, `guide.ts`, or `edits.ts`. After you change
+`server/classify.py` or `server/evidence.py`, run
+`uv run python -m server.classify_check`.
 
 ## Architecture
 
@@ -66,8 +67,8 @@ Browser (React) --/api--> FastAPI (server/) --HTTP--> Plex Media Server
                               +--> data/*.json (config + library caches)
 ```
 
-- `server/main.py` — routes only; delegates to `plex` and `store`. Refresh runs on
-  a background thread per section with an in-memory `_jobs` dict the UI polls.
+- `server/main.py` — routes only; delegates to the other modules. Refresh and
+  classify run on background threads, with an in-memory `_jobs` dict the UI polls.
   Jobs are lost on restart by design.
 - `server/plex.py` — all Plex HTTP. PIN auth against plex.tv, server discovery with
   reachability testing, parallel library fetch, genre edits.
@@ -82,6 +83,8 @@ Browser (React) --/api--> FastAPI (server/) --HTTP--> Plex Media Server
   `kept` / `added` / `removed` statuses. The module is generic over the tag
   type: callers pass the item's current tag list, so the same machinery serves
   genres and collection membership. Nothing is written to Plex until Save.
+  `stageGenres()` turns the classifier's answer into edits. It skips titles that
+  already have pending changes, so a run never overwrites work in the tray.
 - `web/src/state/collections.ts` — the judgement layer for staged collection
   operations (create, rename, summary, delete). Every interaction rule lives
   here, never in components. Read its module docstring before you change how
@@ -91,20 +94,19 @@ Browser (React) --/api--> FastAPI (server/) --HTTP--> Plex Media Server
   changes that the library already shows. This is what clears the tray after a
   save, so never clear edits by hand on apply: a failed operation would be lost.
 - `web/src/state/guide.ts` — merges genres and collections into the one channel
-  list, with sizes and open suggestions. A channel is keyed `<kind>:<name>`,
+  list, with sizes. A channel is keyed `<kind>:<name>`,
   because a genre and a collection can share a name.
 - `web/src/App.tsx` — all screen routing and top-level state; the `views/` files
   are presentational.
-- `server/evidence.py` — genre evidence from Wikidata/Wikipedia, cached in
-  `data/evidence.json`. Fetching is **always batched across the whole library**:
+- `server/classify.py` — picks one to three genres per title with Jev, a hosted
+  classifier that returns a probability per yes/no question. It holds the fixed
+  genre list, the question wording, the threshold, and `pick()`. Every title is
+  sent, locked or not. The result goes to the UI as staged edits.
+- `server/evidence.py` — two extra facts per title for the classifier: the
+  Wikidata genre labels and the genre phrase from the Wikipedia lead sentence.
+  Cached in `data/evidence.json` by IMDb id. Fetching is **always batched**:
   per-item lookups cost ~1s and get rate-limited, batched costs ~10ms (Wikidata,
-  100 ids/query) and ~52ms (Wikipedia, 20 articles/request). A full pull is ~40s.
-- `study/normalize.py` — the shared judgement layer. `evaluate()` is the single
-  place that decides what counts as a disagreement, used by both the offline
-  study and the live app so they can't drift. `fit()` then applies the limit of
-  `MAX_GENRES` per title, for the live app only: `evaluate()` asks whether a
-  genre is wrong, `fit()` whether it is one too many. `web/src/state/suggestions.ts`
-  only hides what is queued, dismissed, or no longer needed to meet the limit.
+  100 ids/query) and ~52ms (Wikipedia, 20 articles/request).
 
 ## Non-obvious constraints
 
@@ -122,22 +124,16 @@ Violating either of these produces silent, hard-to-spot data bugs.
    to `collection[].tag.tag-`. `server/plex.py:_apply_tag_edits` encodes this for
    both tag types; `plex_genres.py` encodes it for genres.
 
-3. **Store evidence, derive suggestions.** `data/evidence.json` holds what the
-   outside sources *say*, never "remove Crime from X". Suggestions are recomputed
-   from current genres on every `/api/evidence` call, so they self-correct when an
-   edit lands instead of needing cache invalidation. Don't persist suggestions.
+3. **The classifier's wording, threshold, and rules were tuned together** on 208
+   hand-corrected titles (88% of its picks matched, 85% of the genres found).
+   Each rule in `pick()` fixes a real failure: without the form genres first,
+   Disney musicals lose Musical, and without the Food rule, every cooking show
+   is also Unscripted. `lead_phrase()` must keep the word "sitcom", or sitcoms
+   come back as Drama. Never send a title's current genres to Jev, because it
+   would repeat them. Its answers vary a little: about 3% of titles sit close
+   enough to the threshold to change by one genre between runs.
 
-4. **The three guards in `normalize.evaluate` are load-bearing**, each added
-   after it went wrong in production: `SOFT_GENRES` (Wikidata records narrative
-   genre, so its silence about Family means nothing), `ADJACENT` (Plex splits
-   Music/Musical, Wikidata doesn't), and the last-genre rule (Plex's lifestyle
-   categories have no Wikidata equivalent, so a title tagged only "Home and
-   Garden" can have its whole list "disproved" — this emptied two titles).
-   `study/compare.py` scores itself against the local `corrections.json`
-   (gitignored) and should stay at
-   **9/10**; a drop means a guard broke.
-
-5. **Collection operations have a fixed apply order.** The apply route runs
+4. **Collection operations have a fixed apply order.** The apply route runs
    deletes first, then genre edits, then collection membership, then renames and
    summaries. Deletes go first so that "delete X, recreate X" tags members into
    a fresh collection. Renames go last so that membership tags still name the
@@ -160,9 +156,10 @@ Other things to preserve:
 - Requests are keyed on `ratingKey`, which is stable per server but **not** across
   servers. Library caches are per section id for the same reason.
 - `data/`, the root `plex_*.{csv,json}` exports, and `corrections.json` describe
-  the real library, and `data/config.json` holds a live Plex token. All of them
-  are gitignored; never add any of them to a commit, and don't echo tokens into
-  logs or output.
+  the real library, `data/config.json` holds a live Plex token, and
+  `data/keys.env` holds the Jev key (`TYPESAFE_API_KEY`). All of them
+  are gitignored; never add any of them to a commit, and don't echo tokens or
+  keys into logs or output.
 
 ## Backend/CLI parity
 

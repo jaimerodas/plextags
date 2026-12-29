@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import threading
+from typing import Callable
+
 import urllib3
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from . import evidence, plex, store
+from . import classify, evidence, plex, store
 
 # Local Plex servers often use self-signed/plex.direct certs; we skip verify.
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -110,37 +112,24 @@ def items(section_id: str, kind: str):
     return lib
 
 
-# One refresh job per section, run on a thread so the UI can poll progress.
+# One refresh and one classify job per section, each run on a thread so the UI
+# can poll progress.
 _jobs: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
 
 
-class RefreshRequest(BaseModel):
-    kind: str
-
-
-@app.post("/api/sections/{section_id}/refresh")
-def refresh_start(section_id: str, req: RefreshRequest):
-    cfg = _cfg()
-    server = _server_or_400(cfg)
+def _start_job(key: str, work: Callable[[dict], None]) -> dict:
+    """Run `work(job)` on a thread, or return the job that is still running."""
     with _jobs_lock:
-        job = _jobs.get(section_id)
+        job = _jobs.get(key)
         if job and job["running"]:
             return job
         job = {"running": True, "done": 0, "total": 0, "error": None}
-        _jobs[section_id] = job
-
-    def progress(done: int, total: int):
-        job["done"], job["total"] = done, total
+        _jobs[key] = job
 
     def run():
         try:
-            items = plex.fetch_items(server["url"], cfg["clientId"],
-                                     server["accessToken"], section_id,
-                                     req.kind, progress)
-            collections = plex.fetch_collections(server["url"], cfg["clientId"],
-                                                 server["accessToken"], section_id)
-            store.save_library(section_id, req.kind, items, collections)
+            work(job)
         except Exception as e:
             job["error"] = str(e)
         finally:
@@ -150,113 +139,78 @@ def refresh_start(section_id: str, req: RefreshRequest):
     return job
 
 
-@app.get("/api/sections/{section_id}/refresh")
-def refresh_status(section_id: str):
+def _job_status(key: str, lost: str) -> dict:
     # The UI only polls a job it started, so a missing one died with a restart.
-    return _jobs.get(section_id) or {"running": False, "done": 0, "total": 0,
-                                     "error": "the server restarted during the download"}
+    return _jobs.get(key) or {"running": False, "done": 0, "total": 0,
+                              "error": f"the server restarted during the {lost}"}
 
 
-# ------------------------------------------------------------------ evidence
-
-def _cached_items() -> list[dict]:
-    """Every item across the cached libraries, ignoring sections never fetched."""
-    items: list[dict] = []
-    for path in store.DATA_DIR.glob("library_*.json"):
-        lib = store._load_json(path) or {}
-        items.extend(lib.get("items") or [])
-    return items
+class JobRequest(BaseModel):
+    kind: str
 
 
-@app.get("/api/evidence")
-def evidence_get():
-    """Per-title suggestions, derived fresh from cached evidence on every call.
-
-    Nothing about a *suggestion* is persisted — only what the outside sources
-    said. Suggestions are recomputed here against the library's current genres,
-    so accepting an edit or re-downloading from Plex makes them correct
-    themselves rather than going stale.
-
-    They are computed server-side (not in the browser) so that the guards in
-    study/normalize.py apply in exactly one language and can't drift.
-
-    Titles with nothing to suggest are included, so the UI can tell "the
-    sources agree" from "the sources doubt this" and from "no data", which is
-    the only case left out.
-    """
-    data = store.load_evidence()
-    ev = data.get("items") or {}
-    suggestions = {}
-    for item in _cached_items():
-        e = ev.get(item["ratingKey"])
-        if e and e["sources"]:
-            suggestions[item["ratingKey"]] = evidence.suggest(item, e)
-    return {"fetchedAt": data.get("fetchedAt"),
-            "count": len(ev),
-            "suggestions": suggestions,
-            "dismissed": store.load_dismissed()}
-
-
-# Evidence refresh is its own job, deliberately separate from the Plex library
-# refresh: Wikipedia changes on a scale of months, your genres change per edit.
-_ev_job: dict = {"running": False, "done": 0, "total": 0, "error": None,
-                 "note": None}
-
-
-@app.post("/api/evidence/refresh")
-def evidence_refresh_start():
+@app.post("/api/sections/{section_id}/refresh")
+def refresh_start(section_id: str, req: JobRequest):
     cfg = _cfg()
     server = _server_or_400(cfg)
-    with _jobs_lock:
-        if _ev_job["running"]:
-            return _ev_job
-        _ev_job.update(running=True, done=0, total=0, error=None, note="Starting…")
+    args = (server["url"], cfg["clientId"], server["accessToken"], section_id)
 
-    def run():
-        try:
-            items = []
-            for sec in plex.get_sections(server["url"], cfg["clientId"],
-                                         server["accessToken"]):
-                lib = store.load_library(sec["id"], sec["kind"])
-                if lib:
-                    items.extend(lib["items"])
-            if not items:
-                raise RuntimeError("No cached library — download a library first")
+    def work(job: dict):
+        def progress(done: int, total: int):
+            job.update(done=done, total=total)
 
-            def progress(done: int, total: int, note: str):
-                _ev_job.update(done=done, total=total, note=note)
+        items = plex.fetch_items(*args, req.kind, progress)
+        store.save_library(section_id, req.kind, items,
+                           plex.fetch_collections(*args))
 
-            store.save_evidence(evidence.build(items, progress))
-        except Exception as e:
-            _ev_job["error"] = str(e)
-        finally:
-            _ev_job["running"] = False
-
-    threading.Thread(target=run, daemon=True).start()
-    return _ev_job
+    return _start_job(f"refresh:{section_id}", work)
 
 
-@app.get("/api/evidence/refresh")
-def evidence_refresh_status():
-    return _ev_job
+@app.get("/api/sections/{section_id}/refresh")
+def refresh_status(section_id: str):
+    return _job_status(f"refresh:{section_id}", "download")
 
 
-class Dismissal(BaseModel):
-    ratingKey: str
-    genre: str
-    direction: str  # "add" | "remove"
+# ------------------------------------------------------------------ classify
+
+@app.post("/api/sections/{section_id}/classify")
+def classify_start(section_id: str, req: JobRequest):
+    """Pick new genres for a whole library. The UI stages them; nothing is
+    written to Plex, or kept here, by this route."""
+    lib = store.load_library(section_id, req.kind)
+    if not lib:
+        raise HTTPException(404, "No cached library — refresh first")
+    if any("synopsis" not in i for i in lib["items"]):
+        raise HTTPException(400, "This library was downloaded before synopses "
+                                 "were saved. Use Refresh library first")
+    key = classify.api_key()
+    if not key:
+        raise HTTPException(400, f"No Jev key. Add {classify.KEY_NAME}=… to "
+                                 f"{classify.KEYS_PATH}")
+    # An incomplete title may have genres we do not know about, so the UI could
+    # not stage their removal.
+    items = [i for i in lib["items"] if i["complete"]]
+
+    def work(job: dict):
+        def progress(done: int, total: int, note: str):
+            job.update(done=done, total=total, note=note)
+
+        facts = store.load_evidence()
+        # Also asks again for titles that had no data: new ones often lack it.
+        todo = sorted({imdb for i in items if (imdb := i["ids"].get("imdb"))
+                       and not any(facts.get(imdb, {}).values())})
+        if todo:
+            facts |= evidence.fetch(todo, progress)
+            store.save_evidence(facts)
+        genres, failed = classify.classify(items, lib["kind"], facts, key, progress)
+        job.update(genres=genres, failed=failed)
+
+    return _start_job(f"classify:{section_id}", work)
 
 
-@app.post("/api/dismissals")
-def dismissal_add(d: Dismissal):
-    if d.direction not in ("add", "remove"):
-        raise HTTPException(400, "direction must be 'add' or 'remove'")
-    return store.dismiss(d.ratingKey, d.genre, d.direction)
-
-
-@app.post("/api/dismissals/undo")
-def dismissal_undo(d: Dismissal):
-    return store.undismiss(d.ratingKey, d.genre, d.direction)
+@app.get("/api/sections/{section_id}/classify")
+def classify_status(section_id: str):
+    return _job_status(f"classify:{section_id}", "classification")
 
 
 # --------------------------------------------------------------------- apply
