@@ -53,7 +53,8 @@ installable package, just the `server/` module run in place). `plex_genres.py`
 deliberately has **zero** dependencies — keep it that way; it should stay runnable
 with a bare `python3`.
 
-There are no tests and no linters configured.
+There is no test runner and no linter. `node web/src/state/staged.check.ts` is a
+standalone self-check for `staged.ts`; run it after you change that file.
 
 ## Architecture
 
@@ -83,6 +84,10 @@ Browser (React) --/api--> FastAPI (server/) --HTTP--> Plex Media Server
   operations (create, rename, summary, delete). Every interaction rule lives
   here, never in components. Read its module docstring before you change how
   collections are staged.
+- `web/src/state/staged.ts` — keeps staged work in localStorage, keyed by server
+  and section. `reconcile()` runs on every library load and drops the staged
+  changes that the library already shows. This is what clears the tray after a
+  save, so never clear edits by hand on apply: a failed operation would be lost.
 - `web/src/App.tsx` — all screen routing and top-level state; the `views/` files
   are presentational.
 - `server/evidence.py` — genre evidence from Wikidata/Wikipedia, cached in

@@ -152,8 +152,9 @@ def refresh_start(section_id: str, req: RefreshRequest):
 
 @app.get("/api/sections/{section_id}/refresh")
 def refresh_status(section_id: str):
+    # The UI only polls a job it started, so a missing one died with a restart.
     return _jobs.get(section_id) or {"running": False, "done": 0, "total": 0,
-                                     "error": None}
+                                     "error": "the server restarted during the download"}
 
 
 # ------------------------------------------------------------------ evidence
@@ -178,14 +179,18 @@ def evidence_get():
 
     They are computed server-side (not in the browser) so that the guards in
     study/normalize.py apply in exactly one language and can't drift.
+
+    Titles with nothing to suggest are included, so the UI can tell "the
+    sources agree" from "the sources doubt this" and from "no data", which is
+    the only case left out.
     """
     data = store.load_evidence()
     ev = data.get("items") or {}
     suggestions = {}
     for item in _cached_items():
-        s = evidence.suggest(item, ev.get(item["ratingKey"]))
-        if s["add"] or s["remove"] or s["removeSoft"]:
-            suggestions[item["ratingKey"]] = s
+        e = ev.get(item["ratingKey"])
+        if e and e["sources"]:
+            suggestions[item["ratingKey"]] = evidence.suggest(item, e)
     return {"fetchedAt": data.get("fetchedAt"),
             "count": len(ev),
             "suggestions": suggestions,

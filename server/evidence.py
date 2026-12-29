@@ -89,15 +89,12 @@ def build(items: list[dict], progress: Progress | None = None) -> dict:
     return {"fetchedAt": time.time(), "items": out}
 
 
-def suggest(item: dict, ev: dict | None) -> dict:
+def suggest(item: dict, ev: dict) -> dict:
     """Suggestions for one item, against its current genres.
 
     Kept server-side so the guards in normalize.evaluate apply once, in one
     language. The client only hides what has been dismissed.
     """
-    if not ev:
-        return {"add": [], "remove": [], "removeSoft": [], "outside": [],
-                "why": None, "article": None, "hasEvidence": False}
     v = evaluate(set(item.get("genres") or []), set(ev["wd"]), set(ev["wp"]),
                  ev["sources"], ev["evidence"])
     return {
@@ -108,5 +105,5 @@ def suggest(item: dict, ev: dict | None) -> dict:
         "why": ev["why"],
         "article": ev["article"],
         "raw": ev["raw"],
-        "hasEvidence": True,
+        "agrees": v["agrees"],
     }

@@ -43,8 +43,8 @@ export function ReviewQueue({
       <div className="centered">
         <p>No Wikipedia data downloaded yet.</p>
         <p className="muted">
-          Use ⟳ Wikipedia in the toolbar — it takes about a minute for the whole
-          library.
+          Use ⟳ Refresh evidence in the ⋯ menu — it takes about a minute for the
+          whole library.
         </p>
       </div>
     );

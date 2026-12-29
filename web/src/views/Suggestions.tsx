@@ -30,14 +30,15 @@ export function Suggestions({
   if (!hasEvidence) {
     return (
       <p className="muted suggestion-empty">
-        No Wikipedia data downloaded yet — use ⟳ Wikipedia in the toolbar.
+        No Wikipedia data downloaded yet — use ⟳ Refresh evidence in the ⋯ menu.
       </p>
     );
   }
   if (!suggestion) {
     return (
       <p className="muted suggestion-empty">
-        Nothing to suggest — Wikidata and Wikipedia agree with these genres.
+        Wikidata and Wikipedia list no genres for this title. If it is new to
+        your library, use ⟳ Refresh evidence in the ⋯ menu.
       </p>
     );
   }
@@ -61,6 +62,14 @@ export function Suggestions({
       {suggestion.why && (
         <p className="suggestion-why" title={suggestion.raw.join(", ")}>
           Wikipedia calls it <em>“{suggestion.why}”</em>
+        </p>
+      )}
+
+      {rows.length === 0 && (
+        <p className="muted suggestion-none">
+          {suggestion.agrees
+            ? "Nothing to suggest — Wikidata and Wikipedia agree with these genres."
+            : "No open suggestions, but Wikidata and Wikipedia do not fully back these genres."}
         </p>
       )}
 

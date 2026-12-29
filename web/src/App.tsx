@@ -7,7 +7,6 @@ import {
   Dismissed,
   EvidenceJob,
   Item,
-  Kind,
   Library,
   RefreshJob,
   Section,
@@ -30,13 +29,15 @@ import {
   collectionPayload,
   deleteStagedCreate,
   emptyOps,
+  hasEmptyCreates,
   stageCreate,
   stageDelete,
   stageRename,
   stageSummary,
   unstageDelete,
 } from "./state/collections";
-import { countFor, visibleFor } from "./state/suggestions";
+import { readStaged, reconcile, writeStaged } from "./state/staged";
+import { countFor, liveFor } from "./state/suggestions";
 import { ServerPicker, SignIn } from "./views/Auth";
 import Collections from "./views/Collections";
 import { EditsTray } from "./views/EditsTray";
@@ -54,7 +55,7 @@ export default function App() {
   const [statusLoading, setStatusLoading] = useState(true);
   const [offline, setOffline] = useState(false);
 
-  const [kind, setKind] = useState<Kind>("movie");
+  const [sectionId, setSectionId] = useState<string | null>(null);
   const [library, setLibrary] = useState<Library | null>(null);
   const [libraryMissing, setLibraryMissing] = useState(false);
   const [edits, setEdits] = useState<Edits>(emptyEdits());
@@ -120,24 +121,60 @@ export default function App() {
 
   const authed = status?.authenticated ?? false;
   const sections = offline ? OFFLINE_SECTIONS : status?.sections ?? null;
-  const section = sections?.find((s) => s.kind === kind) ?? null;
+  const section =
+    sections?.find((s) => s.id === sectionId) ?? sections?.[0] ?? null;
+  const serverUrl = offline ? "offline" : (status?.server?.url ?? "");
+  // The section on screen, so a slow response for another one is ignored.
+  const wantedSection = useRef<string | undefined>(undefined);
 
-  const loadItems = useCallback(async (sec: Section) => {
+  /**
+   * Load a section with its staged work. Returns how many changes are left, or
+   * null when the library did not load.
+   */
+  async function loadItems(sec: Section): Promise<number | null> {
+    let lib: Library;
     try {
-      setLibrary(await api.items(sec.id, sec.kind));
-      setLibraryMissing(false);
+      lib = await api.items(sec.id, sec.kind);
     } catch (e) {
+      if (wantedSection.current !== sec.id) return null;
       setLibrary(null);
       setLibraryMissing(e instanceof ApiError && e.status === 404);
+      return null;
     }
-  }, []);
+    if (wantedSection.current !== sec.id) return null;
+    const s = reconcile(readStaged(serverUrl, sec.id), lib);
+    setLibrary(lib);
+    setLibraryMissing(false);
+    setEdits(s.edits);
+    setCollectionEdits(s.collectionEdits);
+    setCollectionOps(s.ops);
+    return editCount(s.edits) + collectionEditCount(s.collectionEdits, s.ops);
+  }
 
   useEffect(() => {
+    wantedSection.current = section?.id;
+    // Staged work stays in localStorage: with no library loaded, clearing the
+    // state here is not written back over it.
+    setLibrary(null);
+    setLibraryMissing(false);
+    clearEdits();
     if (section) loadItems(section);
-    else setLibrary(null);
-  }, [section?.id, section?.kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [section?.id, serverUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function pollJob(sec: Section, onDone?: () => void) {
+  useEffect(() => {
+    if (!library) return;
+    writeStaged(serverUrl, library.sectionId, {
+      edits,
+      collectionEdits,
+      ops: collectionOps,
+      titles: new Map((library.collections ?? []).map((c) => [c.ratingKey, c.title])),
+    });
+  }, [library, edits, collectionEdits, collectionOps]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function pollJob(
+    sec: Section,
+    onDone?: (error: string | null, left: number) => void,
+  ) {
     window.clearInterval(pollRef.current);
     pollRef.current = window.setInterval(async () => {
       const j = await api.refreshStatus(sec.id);
@@ -145,14 +182,18 @@ export default function App() {
       if (!j.running) {
         window.clearInterval(pollRef.current);
         setJob(null);
-        if (j.error) setBanner(`Refresh failed: ${j.error}`);
-        else await loadItems(sec);
-        onDone?.();
+        const left = j.error ? null : await loadItems(sec);
+        const error =
+          j.error ?? (left === null ? "the library did not load" : null);
+        if (error) setBanner(`Refresh failed: ${error}`);
+        onDone?.(error, left ?? 0);
       }
     }, 600);
   }
 
-  async function startRefresh(onDone?: () => void) {
+  async function startRefresh(
+    onDone?: (error: string | null, left: number) => void,
+  ) {
     if (!section) return;
     setBanner(null);
     const j = await api.refreshStart(section.id, section.kind);
@@ -212,13 +253,11 @@ export default function App() {
     setCollectionOps(emptyOps());
   }
 
-  function switchKind(k: Kind) {
-    if (k === kind || saving) return;
-    if (!confirmDiscard()) return;
-    clearEdits();
+  function switchSection(id: string) {
+    if (id === section?.id || saving) return;
     setExtraChannels([]);
     setSelected(null);
-    setKind(k);
+    setSectionId(id);
   }
 
   const onAdd = (item: Item, genre: string) =>
@@ -321,10 +360,14 @@ export default function App() {
     });
   }
 
+  const reloadFailed = (error: string) =>
+    `Changes were sent to Plex, but the re-download failed: ${error}. Use ⟳ Refresh library in the ⋯ menu to see what stuck.`;
+
   async function save() {
     if (!section || saving || totalEditCount === 0) return;
     setSaving(true);
     setBanner(null);
+    let written = false;
     try {
       const extra = collectionPayload(
         collectionEdits,
@@ -338,21 +381,35 @@ export default function App() {
         toPayload(edits, library?.items ?? []),
         extra,
       );
+      written = true;
       if (!ok) setApplyResults(results);
-      clearEdits();
+      // Nothing is cleared here: the re-download drops what stuck and keeps
+      // what did not. Creates without members were never sent, so they go now.
+      const empty = new Set(hasEmptyCreates(collectionEdits, collectionOps));
+      setCollectionOps((o) => ({
+        ...o,
+        create: o.create.filter((t) => !empty.has(t)),
+      }));
       setExtraChannels([]);
       setSelected(null);
-      await startRefresh(() => {
+      await startRefresh((error, left) => {
         setSaving(false);
-        if (ok) setBanner("Synced to Plex and re-downloaded ✓");
+        if (error) setBanner(reloadFailed(error));
+        else if (ok && left === 0) setBanner("Synced to Plex and re-downloaded ✓");
+        else if (ok)
+          setBanner(
+            `Plex accepted the save, but ${left} change${left === 1 ? "" : "s"} did not show up in the re-download. ${left === 1 ? "It is" : "They are"} still queued.`,
+          );
       });
     } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
       setSaving(false);
-      setBanner(`Sync failed: ${e instanceof Error ? e.message : String(e)}`);
+      setBanner(written ? reloadFailed(message) : `Sync failed: ${message}`);
     }
   }
 
   const items = library?.items ?? [];
+  const incomplete = items.filter((i) => i.complete === false).length;
   const channels = useMemo(
     () => buildChannels(items, edits, extraChannels, (i) => i.genres),
     [items, edits, extraChannels],
@@ -422,13 +479,13 @@ export default function App() {
             Plex<span>Tags</span>
           </h1>
           <nav className="kind-toggle">
-            {(["movie", "show"] as Kind[]).map((k) => (
+            {sections?.map((s) => (
               <button
-                key={k}
-                className={k === kind ? "active" : ""}
-                onClick={() => switchKind(k)}
+                key={s.id}
+                className={s.id === section?.id ? "active" : ""}
+                onClick={() => switchSection(s.id)}
               >
-                {k === "movie" ? "Movies" : "TV Shows"}
+                {s.title}
               </button>
             ))}
           </nav>
@@ -455,8 +512,6 @@ export default function App() {
               <div className="menu">
                 <button
                   onClick={() => {
-                    if (!confirmDiscard()) return;
-                    clearEdits();
                     startRefresh();
                     setMenuOpen(false);
                   }}
@@ -494,10 +549,8 @@ export default function App() {
                   <button
                     className="link"
                     onClick={async () => {
-                      if (!confirmDiscard()) return;
                       await api.logout();
                       setOffline(false);
-                      clearEdits();
                       loadStatus();
                       setMenuOpen(false);
                     }}
@@ -552,9 +605,17 @@ export default function App() {
         </div>
       )}
 
+      {incomplete > 0 && (
+        <div className="banner subtle">
+          Plex did not return the full tag list for {incomplete} title
+          {incomplete === 1 ? "" : "s"}, marked “incomplete”. Use ⟳ Refresh
+          library in the ⋯ menu to retry.
+        </div>
+      )}
+
       {!library && libraryMissing && (
         <div className="centered">
-          <p>No downloaded data for {section?.title ?? kind} yet.</p>
+          <p>No downloaded data for {section?.title ?? "this library"} yet.</p>
           <button className="primary" onClick={() => startRefresh()} disabled={offline || !!job}>
             Download library
           </button>
@@ -608,7 +669,7 @@ export default function App() {
           item={selected}
           edits={edits}
           allGenres={allGenres}
-          suggestion={visibleFor(
+          suggestion={liveFor(
             selected,
             suggestions[selected.ratingKey],
             edits,
@@ -655,7 +716,8 @@ export default function App() {
             </header>
             <p className="muted">
               Some operations failed. The library was re-downloaded, so the
-              lineup reflects what actually stuck — re-queue anything missing.
+              lineup reflects what actually stuck — anything missing is still
+              queued.
             </p>
             <div className="results">
               {applyResults.map((r, i) => (

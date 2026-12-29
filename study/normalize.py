@@ -300,6 +300,10 @@ def evaluate(plex: set[str], wd_plex: set[str], wp_plex: set[str],
         # idiosyncratic label is a weak basis for inventing a tag.
         "add": sorted((wd_plex & wp_plex) - plex) if sources == 2 else [],
         "wellEvidenced": well_evidenced,
+        # Stricter than "nothing to suggest": the guards above also produce
+        # empty lists for titles the sources doubt or barely describe.
+        "agrees": bool(plex) and well_evidenced and not extras
+                  and not (wd_plex & wp_plex) - plex,
     }
 
 

@@ -123,6 +123,14 @@ export function EntryRow(props: {
       </button>
       {item.year && <span className="year">{item.year}</span>}
       {status === "added" && <span className="badge add">pending</span>}
+      {item.complete === false && (
+        <span
+          className="badge partial"
+          title="Plex did not return the full tag list for this title. Refresh the library to retry."
+        >
+          incomplete
+        </span>
+      )}
       {suggestionCount > 0 && (
         <button
           className="badge suggest"

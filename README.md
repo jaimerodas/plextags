@@ -29,7 +29,8 @@ the Plex agents do not overwrite your correction on the next metadata refresh.
 - **Collections** — the same workflow for Plex collections, plus create,
   rename, summary edits, and delete.
 - **Staged edits** — every change queues in a tray. Nothing touches Plex until
-  you press Save, and one Save applies everything.
+  you press Save, and one Save applies everything. Queued changes survive a
+  page reload and a switch to another library.
 - **Wikipedia suggestions** — compare your genres against Wikidata and
   Wikipedia, and accept or dismiss each suggestion.
 - **Locked corrections** — each write locks the field, so Plex agents keep
@@ -92,7 +93,8 @@ at the bottom of a channel adds a title. **+ New channel** creates a genre.
 Click a title to edit all of its genres and collections in one modal.
 
 The tray at the bottom shows every queued change. **Save to Plex** writes them
-all, then re-downloads the library, so the app shows what actually stuck.
+all, then re-downloads the library, so the app shows what actually stuck. A
+change that did not stick stays in the tray.
 
 ### Collections
 
@@ -192,6 +194,7 @@ web/                  React + TypeScript + Vite frontend
   src/api.ts          typed fetch wrappers for the backend
   src/state/edits.ts  pending-edit model and the tag->channel grouping
   src/state/collections.ts  staged collection operations and their rules
+  src/state/staged.ts  keeps staged work across reloads and library loads
   src/views/          Auth, Lineup, Collections, TitleEditor, EditsTray
 study/                offline audit of Plex genres vs Wikidata/Wikipedia
 

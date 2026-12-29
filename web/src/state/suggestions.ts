@@ -19,7 +19,8 @@ export interface LiveSuggestion extends Suggestion {
   remove: string[];
 }
 
-export function visibleFor(
+/** The title's evidence minus what is queued or dismissed; null without any. */
+export function liveFor(
   item: Item,
   suggestion: Suggestion | undefined,
   edits: Edits,
@@ -35,8 +36,13 @@ export function visibleFor(
   const remove = suggestion.remove.filter(
     (g) => !pending?.remove.has(g) && !off?.remove.includes(g),
   );
-  if (add.length === 0 && remove.length === 0) return null;
   return { ...suggestion, add, remove };
+}
+
+/** `liveFor`, but null when nothing is left to accept or dismiss. */
+function visibleFor(...args: Parameters<typeof liveFor>): LiveSuggestion | null {
+  const v = liveFor(...args);
+  return v && v.add.length + v.remove.length > 0 ? v : null;
 }
 
 /** How many actionable suggestions a title has right now. */

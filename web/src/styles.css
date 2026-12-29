@@ -605,6 +605,7 @@ input:focus {
   line-height: 1.45;
   color: var(--muted);
 }
+.suggestion-none { margin: 0; font-size: 13px; }
 .suggestion-empty {
   margin-top: 18px;
   padding-top: 14px;
@@ -661,7 +662,8 @@ input:focus {
 
 /* ---------------------------------------------------------------- collections */
 
-.badge.smart {
+.badge.smart,
+.badge.partial {
   background: transparent;
   border: 1px solid var(--muted);
   color: var(--muted);

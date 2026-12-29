@@ -7,6 +7,8 @@ export interface Item {
   genres: string[];
   /** Collections this item belongs to. Optional: stale or seeded caches predate this field. */
   collections?: string[];
+  /** False when the detail fetch failed, so both tag lists may be cut short. */
+  complete?: boolean;
 }
 
 export interface PlexCollection {
@@ -82,7 +84,8 @@ export interface Suggestion {
   why: string | null;
   article: string | null;
   raw: string[];
-  hasEvidence: boolean;
+  /** The outside sources know this title well and back every current genre. */
+  agrees: boolean;
 }
 
 export type Dismissed = Record<string, { add: string[]; remove: string[] }>;
