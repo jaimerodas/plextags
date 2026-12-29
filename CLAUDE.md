@@ -9,7 +9,7 @@ A local-only web app for bulk-editing Plex genre tags, viewed as a "channel
 lineup" (genre = channel, titles = channel members). FastAPI backend + React/Vite
 frontend, plus `plex_genres.py`, the stdlib-only CLI it grew out of.
 
-The app also manages Plex collections on its own screen. It can edit
+The app also manages Plex collections, in the same channel list. It can edit
 membership, create, rename, re-summarize, and delete collections. All
 collection work uses the same staged model as genres: nothing touches Plex
 until Save.
@@ -53,8 +53,10 @@ installable package, just the `server/` module run in place). `plex_genres.py`
 deliberately has **zero** dependencies — keep it that way; it should stay runnable
 with a bare `python3`.
 
-There is no test runner and no linter. `node web/src/state/staged.check.ts` is a
-standalone self-check for `staged.ts`; run it after you change that file.
+There is no test runner and no linter. `staged.check.ts` and `guide.check.ts` in
+`web/src/state/` are standalone self-checks (`node <file>`). Run them after you
+change `staged.ts`, `guide.ts`, `suggestions.ts`, or `edits.ts`. After you change
+`study/normalize.py`, run `uv run python -m study.normalize_check`.
 
 ## Architecture
 
@@ -88,6 +90,9 @@ Browser (React) --/api--> FastAPI (server/) --HTTP--> Plex Media Server
   and section. `reconcile()` runs on every library load and drops the staged
   changes that the library already shows. This is what clears the tray after a
   save, so never clear edits by hand on apply: a failed operation would be lost.
+- `web/src/state/guide.ts` — merges genres and collections into the one channel
+  list, with sizes and open suggestions. A channel is keyed `<kind>:<name>`,
+  because a genre and a collection can share a name.
 - `web/src/App.tsx` — all screen routing and top-level state; the `views/` files
   are presentational.
 - `server/evidence.py` — genre evidence from Wikidata/Wikipedia, cached in
@@ -96,7 +101,10 @@ Browser (React) --/api--> FastAPI (server/) --HTTP--> Plex Media Server
   100 ids/query) and ~52ms (Wikipedia, 20 articles/request). A full pull is ~40s.
 - `study/normalize.py` — the shared judgement layer. `evaluate()` is the single
   place that decides what counts as a disagreement, used by both the offline
-  study and the live app so they can't drift.
+  study and the live app so they can't drift. `fit()` then applies the limit of
+  `MAX_GENRES` per title, for the live app only: `evaluate()` asks whether a
+  genre is wrong, `fit()` whether it is one too many. `web/src/state/suggestions.ts`
+  only hides what is queued, dismissed, or no longer needed to meet the limit.
 
 ## Non-obvious constraints
 

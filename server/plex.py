@@ -116,6 +116,17 @@ def get_sections(server_url: str, client_id: str, token: str) -> list[dict]:
             for d in dirs if d.get("type") in KIND_TYPE]
 
 
+def _minutes(entry: dict) -> int | None:
+    """Total running time. A show reports its typical episode, not a sum.
+
+    shortcut: typical episode x episode count, within 1% over a whole library
+    but off by more than 20% for a few shows. Sum the type=4 listing (18 MB for
+    7000 episodes) if single shows ever need to be exact.
+    """
+    ms = (entry.get("duration") or 0) * (entry.get("leafCount") or 1)
+    return round(ms / 60000) or None
+
+
 def _external_ids(meta: dict) -> dict[str, str]:
     """{'imdb': 'tt0092345', 'tmdb': '4951', ...} from Plex's Guid[] list.
 
@@ -178,6 +189,7 @@ def fetch_items(server_url: str, client_id: str, token: str, section: str,
             "ratingKey": rk,
             "title": entry.get("title"),
             "year": entry.get("year"),
+            "minutes": _minutes(entry),
             "genres": genres,
             "collections": collections,
             # Both come free with the metadata call above. `ids` is what lets an

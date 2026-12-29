@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Item, PlexCollection } from "../api";
 import type { Edits } from "../state/edits";
 import type { LiveSuggestion } from "../state/suggestions";
+import { Dialog } from "./Dialog";
 import { Suggestions } from "./Suggestions";
 
 interface Props {
@@ -12,7 +13,8 @@ interface Props {
   hasEvidence: boolean;
   onAdd: (item: Item, genre: string) => void;
   onRemove: (item: Item, genre: string) => void;
-  onDismiss: (item: Item, genre: string, direction: "add" | "remove") => void;
+  onAccept: (items: Item[], genre: string, direction: "add" | "remove") => void;
+  onDismiss: (item: Item, genres: string[], direction: "add" | "remove") => void;
   collectionEdits: Edits;
   collections: PlexCollection[];
   stagedCreates: string[];
@@ -29,6 +31,7 @@ export function TitleEditor({
   hasEvidence,
   onAdd,
   onRemove,
+  onAccept,
   onDismiss,
   collectionEdits,
   collections,
@@ -70,108 +73,110 @@ export function TitleEditor({
   }
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <header>
-          <h2>
-            {item.title} {item.year && <span className="year">({item.year})</span>}
-          </h2>
-          <button className="action" onClick={onClose}>
-            ×
-          </button>
-        </header>
-        <div className="chips">
-          {item.genres.map((g) =>
-            d?.remove.has(g) ? (
-              <span key={g} className="chip removed">
-                {g}
-                <button onClick={() => onAdd(item, g)}>undo</button>
-              </span>
-            ) : (
-              <span key={g} className="chip">
-                {g}
-                <button onClick={() => onRemove(item, g)}>×</button>
-              </span>
-            ),
-          )}
-          {pendingAdds.map((g) => (
-            <span key={g} className="chip added">
+    <Dialog
+      onClose={onClose}
+      title={
+        <>
+          {item.title} <span className="year">{item.year}</span>
+        </>
+      }
+    >
+      {item.locked && (
+        <p className="muted">Genres are locked, so Plex will not change them.</p>
+      )}
+      <h3>Genres</h3>
+      <div className="chips">
+        {item.genres.map((g) =>
+          d?.remove.has(g) ? (
+            <span key={g} className="chip removed">
               {g}
-              <button onClick={() => onRemove(item, g)}>×</button>
+              <button onClick={() => onAdd(item, g)}>undo</button>
             </span>
-          ))}
-          {current.size === 0 && <span className="muted">No genres</span>}
-        </div>
-        <div className="add-genre">
-          <input
-            list="genre-options"
-            placeholder="Add genre (existing or new)…"
-            value={newGenre}
-            onChange={(e) => setNewGenre(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submitAdd()}
-          />
-          <datalist id="genre-options">
-            {suggestions.map((g) => (
-              <option key={g} value={g} />
-            ))}
-          </datalist>
-          <button className="primary" onClick={submitAdd} disabled={!newGenre.trim()}>
-            Add
-          </button>
-        </div>
-        <h3>Collections</h3>
-        <div className="chips">
-          {(item.collections ?? []).map((c) =>
-            cd?.remove.has(c) ? (
-              <span key={c} className="chip removed">
-                {c}
-                <button onClick={() => onCollAdd(item, c)}>undo</button>
-              </span>
-            ) : smartCollTitles.has(c) ? (
-              <span key={c} className="chip">
-                {c}
-              </span>
-            ) : (
-              <span key={c} className="chip">
-                {c}
-                <button onClick={() => onCollRemove(item, c)}>×</button>
-              </span>
-            ),
-          )}
-          {collPendingAdds.map((c) => (
-            <span key={c} className="chip added">
-              {c}
-              <button onClick={() => onCollRemove(item, c)}>×</button>
+          ) : (
+            <span key={g} className="chip">
+              {g}
+              <button aria-label={`Remove ${g}`} onClick={() => onRemove(item, g)}>×</button>
             </span>
-          ))}
-          {currentColls.size === 0 && <span className="muted">No collections</span>}
-        </div>
-        <div className="add-genre">
-          <input
-            list="collection-options"
-            placeholder="Add collection (existing or new)…"
-            value={newCollection}
-            onChange={(e) => setNewCollection(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submitCollAdd()}
-          />
-          <datalist id="collection-options">
-            {suggestionColls.map((c) => (
-              <option key={c} value={c} />
-            ))}
-          </datalist>
-          <button className="primary" onClick={submitCollAdd} disabled={!newCollection.trim()}>
-            Add
-          </button>
-        </div>
-        <Suggestions
-          item={item}
-          suggestion={suggestion}
-          hasEvidence={hasEvidence}
-          onAdd={onAdd}
-          onRemove={onRemove}
-          onDismiss={onDismiss}
-        />
+          ),
+        )}
+        {pendingAdds.map((g) => (
+          <span key={g} className="chip added">
+            {g}
+            <button aria-label={`Remove ${g}`} onClick={() => onRemove(item, g)}>×</button>
+          </span>
+        ))}
+        {current.size === 0 && <span className="muted">No genres</span>}
       </div>
-    </div>
+      <div className="add-genre">
+        <input
+          list="genre-options"
+          aria-label="Genre to add"
+          placeholder="Add genre (existing or new)…"
+          value={newGenre}
+          onChange={(e) => setNewGenre(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && submitAdd()}
+        />
+        <datalist id="genre-options">
+          {suggestions.map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
+        <button onClick={submitAdd} disabled={!newGenre.trim()}>
+          Add
+        </button>
+      </div>
+      <h3>Collections</h3>
+      <div className="chips">
+        {(item.collections ?? []).map((c) =>
+          cd?.remove.has(c) ? (
+            <span key={c} className="chip removed">
+              {c}
+              <button onClick={() => onCollAdd(item, c)}>undo</button>
+            </span>
+          ) : smartCollTitles.has(c) ? (
+            <span key={c} className="chip">
+              {c}
+            </span>
+          ) : (
+            <span key={c} className="chip">
+              {c}
+              <button aria-label={`Remove ${c}`} onClick={() => onCollRemove(item, c)}>×</button>
+            </span>
+          ),
+        )}
+        {collPendingAdds.map((c) => (
+          <span key={c} className="chip added">
+            {c}
+            <button aria-label={`Remove ${c}`} onClick={() => onCollRemove(item, c)}>×</button>
+          </span>
+        ))}
+        {currentColls.size === 0 && <span className="muted">No collections</span>}
+      </div>
+      <div className="add-genre">
+        <input
+          list="collection-options"
+          aria-label="Collection to add"
+          placeholder="Add collection (existing or new)…"
+          value={newCollection}
+          onChange={(e) => setNewCollection(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && submitCollAdd()}
+        />
+        <datalist id="collection-options">
+          {suggestionColls.map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
+        <button onClick={submitCollAdd} disabled={!newCollection.trim()}>
+          Add
+        </button>
+      </div>
+      <Suggestions
+        item={item}
+        suggestion={suggestion}
+        hasEvidence={hasEvidence}
+        onAccept={onAccept}
+        onDismiss={onDismiss}
+      />
+    </Dialog>
   );
 }

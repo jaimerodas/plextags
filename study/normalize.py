@@ -176,7 +176,7 @@ PLEX_MAP: dict[str, set[str]] = {
     "treasure hunt": {"Adventure"},
     "survival": {"Adventure"},
     "disaster": {"Action"},
-    "epic": {"Adventure"},
+    "epic": set(),  # a scale, not a story: The Godfather is an "epic"
     "sword-and-sandal": {"Action", "Adventure", "History"},
     "space opera": {"Science Fiction"},
     "space western": {"Science Fiction", "Western"},
@@ -304,6 +304,56 @@ def evaluate(plex: set[str], wd_plex: set[str], wp_plex: set[str],
         # empty lists for titles the sources doubt or barely describe.
         "agrees": bool(plex) and well_evidenced and not extras
                   and not (wd_plex & wp_plex) - plex,
+    }
+
+
+# The most genres a title should carry, so a channel means something.
+MAX_GENRES = 3
+
+# Who a title is for and how it is made, not what it is about. The sources
+# rarely write these down, so by score alone Moana would leave Animation. They
+# take a place like any other genre, but are never the one that has to go.
+FORM_GENRES = {"Family", "Animation"}
+
+
+def fit(genres: list[str], verdict: dict, wd_plex: set[str], wp_plex: set[str],
+        lead: set[str]) -> dict:
+    """Fit a title into MAX_GENRES, on top of evaluate()'s verdict.
+
+    evaluate() asks whether a genre is wrong; this asks whether it is one too
+    many. `lead` is what the Wikipedia opening sentence implies, which counts
+    double: it is where an editor had to pick the few genres that matter.
+
+      add    additions there is room for, once `remove` is gone
+      swap   {addition: the weaker genre it would replace} on a full title
+      trim   genres over the limit, weakest first
+      close  the part of `trim` that only lost on a tie
+    """
+    def score(g: str) -> int:
+        return (g in wd_plex) + (g in wp_plex) + 2 * (g in lead)
+
+    current = [g for g in genres if g not in verdict["remove"]]
+    # Ties go against the soft genres, which are the vaguest.
+    stories = sorted((g for g in current if g not in FORM_GENRES),
+                     key=lambda g: (-score(g), g in SOFT_GENRES))
+    # At least one, or a lower limit would leave a title with no story genre.
+    places = max(1, MAX_GENRES - (len(current) - len(stories)))
+    keep, trim = stories[:places], stories[places:]
+    if not any(score(g) for g in current):
+        trim = []  # nothing to rank on, so any cut would be a guess
+
+    wanted = sorted(verdict["add"], key=lambda g: -score(g))
+    room = max(0, MAX_GENRES - len(current))
+    add, rest = wanted[:room], [g for g in wanted[room:] if g not in SOFT_GENRES]
+    swap = {}
+    if rest and keep and not trim and score(rest[0]) > score(keep[-1]):
+        swap[rest[0]] = keep[-1]
+
+    return {
+        "add": add,
+        "swap": swap,
+        "trim": trim[::-1],
+        "close": [g for g in trim if score(g) == score(keep[-1])],
     }
 
 

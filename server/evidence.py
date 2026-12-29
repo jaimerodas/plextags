@@ -21,7 +21,8 @@ import time
 from typing import Callable
 
 from study import wikidata, wikipedia
-from study.normalize import canon, evaluate, terms_in_phrase, to_plex
+from study.normalize import (MAX_GENRES, canon, evaluate, fit,
+                             terms_in_phrase, to_plex)
 
 Progress = Callable[[int, int, str], None]
 
@@ -92,13 +93,17 @@ def build(items: list[dict], progress: Progress | None = None) -> dict:
 def suggest(item: dict, ev: dict) -> dict:
     """Suggestions for one item, against its current genres.
 
-    Kept server-side so the guards in normalize.evaluate apply once, in one
-    language. The client only hides what has been dismissed.
+    Kept server-side so the rules in study/normalize.py apply once, in one
+    language. The client only hides what is queued, dismissed, or no longer
+    needed to meet the limit.
     """
-    v = evaluate(set(item.get("genres") or []), set(ev["wd"]), set(ev["wp"]),
-                 ev["sources"], ev["evidence"])
+    genres = item.get("genres") or []
+    wd, wp = set(ev["wd"]), set(ev["wp"])
+    v = evaluate(set(genres), wd, wp, ev["sources"], ev["evidence"])
+    lead, _ = to_plex(terms_in_phrase(ev["why"]))
     return {
-        "add": v["add"],
+        **fit(genres, v, wd, wp, lead),
+        "limit": MAX_GENRES,
         "remove": v["remove"],
         "removeSoft": v["remove_soft"],
         "outside": ev["outside"],

@@ -254,9 +254,9 @@ def dismissal_add(d: Dismissal):
     return store.dismiss(d.ratingKey, d.genre, d.direction)
 
 
-@app.delete("/api/dismissals/{rating_key}")
-def dismissal_clear(rating_key: str):
-    return store.undismiss(rating_key)
+@app.post("/api/dismissals/undo")
+def dismissal_undo(d: Dismissal):
+    return store.undismiss(d.ratingKey, d.genre, d.direction)
 
 
 # --------------------------------------------------------------------- apply

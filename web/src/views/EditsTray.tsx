@@ -4,6 +4,7 @@ import type { Edits } from "../state/edits";
 import { editCount } from "../state/edits";
 import type { CollectionOps } from "../state/collections";
 import { collectionEditCount, hasEmptyCreates } from "../state/collections";
+import { Popover } from "./Popover";
 
 interface Props {
   edits: Edits;
@@ -44,7 +45,9 @@ export function EditsTray(props: Props) {
     onSave,
   } = props;
   const count = editCount(edits) + collectionEditCount(collectionEdits, ops);
-  if (count === 0) return null;
+  // Not `count === 0`: a staged create without members counts for nothing, but
+  // its warning still has to be reachable.
+  const staged = count > 0 || ops.create.length > 0;
 
   const byKey = new Map(items.map((i) => [i.ratingKey, i]));
   const collByKey = new Map(collections.map((c) => [c.ratingKey, c]));
@@ -62,102 +65,110 @@ export function EditsTray(props: Props) {
 
   return (
     <div className="tray">
-      <div className="tray-list">
-        {rows.map((rk) => {
-          const item = byKey.get(rk);
-          if (!item) return null;
-          const g = edits.get(rk);
-          const c = collectionEdits.get(rk);
-          return (
-            <div key={rk} className="tray-row">
-              <span className="title">{item.title}</span>
-              {[...(g?.add ?? [])].map((name) => (
-                <button
-                  key={`+${name}`}
-                  className="chip added"
-                  title="Click to undo"
-                  onClick={() => onRemove(item, name)}
-                >
-                  +{name}
-                </button>
-              ))}
-              {[...(g?.remove ?? [])].map((name) => (
-                <button
-                  key={`-${name}`}
-                  className="chip removed"
-                  title="Click to undo"
-                  onClick={() => onAdd(item, name)}
-                >
-                  −{name}
-                </button>
-              ))}
-              {[...(c?.add ?? [])].map((name) => (
-                <button
-                  key={`c+${name}`}
-                  className="chip coll added"
-                  title="Click to undo"
-                  onClick={() => onCollRemove(item, name)}
-                >
-                  ⊞ {name}
-                </button>
-              ))}
-              {[...(c?.remove ?? [])].map((name) => (
-                <button
-                  key={`c-${name}`}
-                  className="chip coll removed"
-                  title="Click to undo"
-                  onClick={() => onCollAdd(item, name)}
-                >
-                  ⊞ {name}
-                </button>
-              ))}
-            </div>
-          );
-        })}
-
-        {ops.create.map((name) => {
-          const n = members(name);
-          return (
-            <OpRow key={`create:${name}`} onUndo={() => onUndoOp("create", name)}>
-              New collection “{name}” ({n} title{n === 1 ? "" : "s"})
-              {empty.has(name) && (
-                <span className="warn"> won’t be created — add a title</span>
-              )}
-            </OpRow>
-          );
-        })}
-        {[...ops.rename].map(([rk, newTitle]) => (
-          <OpRow key={`rename:${rk}`} onUndo={() => onUndoOp("rename", rk)}>
-            Rename “{title(rk)}” → “{newTitle}”
-          </OpRow>
-        ))}
-        {[...ops.summary.keys()].map((rk) => (
-          <OpRow key={`summary:${rk}`} onUndo={() => onUndoOp("summary", rk)}>
-            Summary: “{ops.rename.get(rk) ?? title(rk)}”
-          </OpRow>
-        ))}
-        {[...ops.remove].map((rk) => (
-          <OpRow key={`delete:${rk}`} onUndo={() => onUndoOp("delete", rk)}>
-            Delete “{title(rk)}”
-          </OpRow>
-        ))}
-      </div>
-      <div className="tray-actions">
-        <span className="count-label">
-          {count} pending change{count === 1 ? "" : "s"}
-        </span>
-        <button onClick={onDiscardAll} disabled={saving}>
-          Discard all
-        </button>
-        <button
-          className="primary"
-          onClick={onSave}
-          disabled={saving || !canSave}
-          title={canSave ? "" : "Sign in to sync changes"}
+      {staged ? (
+        <Popover
+          className="tray-popover"
+          button={`${count} pending change${count === 1 ? "" : "s"} ▾`}
         >
-          {saving ? "Syncing…" : "Save to Plex"}
+          {() => (
+            <>
+              {rows.map((rk) => {
+                const item = byKey.get(rk);
+                if (!item) return null;
+                const g = edits.get(rk);
+                const c = collectionEdits.get(rk);
+                return (
+                  <div key={rk} className="tray-row">
+                    <span className="title">{item.title}</span>
+                    {[...(g?.add ?? [])].map((name) => (
+                      <button
+                        key={`+${name}`}
+                        className="chip added"
+                        title="Click to undo"
+                        onClick={() => onRemove(item, name)}
+                      >
+                        +{name}
+                      </button>
+                    ))}
+                    {[...(g?.remove ?? [])].map((name) => (
+                      <button
+                        key={`-${name}`}
+                        className="chip removed"
+                        title="Click to undo"
+                        onClick={() => onAdd(item, name)}
+                      >
+                        −{name}
+                      </button>
+                    ))}
+                    {[...(c?.add ?? [])].map((name) => (
+                      <button
+                        key={`c+${name}`}
+                        className="chip coll added"
+                        title="Click to undo"
+                        onClick={() => onCollRemove(item, name)}
+                      >
+                        ⊞ {name}
+                      </button>
+                    ))}
+                    {[...(c?.remove ?? [])].map((name) => (
+                      <button
+                        key={`c-${name}`}
+                        className="chip coll removed"
+                        title="Click to undo"
+                        onClick={() => onCollAdd(item, name)}
+                      >
+                        ⊞ {name}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+
+              {ops.create.map((name) => {
+                const n = members(name);
+                return (
+                  <OpRow key={`create:${name}`} onUndo={() => onUndoOp("create", name)}>
+                    New collection “{name}” ({n} title{n === 1 ? "" : "s"})
+                    {empty.has(name) && (
+                      <span className="warn"> won’t be created — add a title</span>
+                    )}
+                  </OpRow>
+                );
+              })}
+              {[...ops.rename].map(([rk, newTitle]) => (
+                <OpRow key={`rename:${rk}`} onUndo={() => onUndoOp("rename", rk)}>
+                  Rename “{title(rk)}” → “{newTitle}”
+                </OpRow>
+              ))}
+              {[...ops.summary.keys()].map((rk) => (
+                <OpRow key={`summary:${rk}`} onUndo={() => onUndoOp("summary", rk)}>
+                  Summary: “{ops.rename.get(rk) ?? title(rk)}”
+                </OpRow>
+              ))}
+              {[...ops.remove].map((rk) => (
+                <OpRow key={`delete:${rk}`} onUndo={() => onUndoOp("delete", rk)}>
+                  Delete “{title(rk)}”
+                </OpRow>
+              ))}
+            </>
+          )}
+        </Popover>
+      ) : (
+        <span className="muted">No changes</span>
+      )}
+      {staged && (
+        <button onClick={onDiscardAll} disabled={saving}>
+          Discard
         </button>
-      </div>
+      )}
+      <button
+        className={count > 0 ? "primary" : ""}
+        onClick={onSave}
+        disabled={saving || !canSave || count === 0}
+        title={canSave ? undefined : "Sign in to save changes"}
+      >
+        {saving ? "Saving…" : "Save to Plex"}
+      </button>
     </div>
   );
 }
@@ -166,8 +177,8 @@ function OpRow(props: { onUndo: () => void; children: ReactNode }) {
   return (
     <div className="tray-row op">
       <span>{props.children}</span>
-      <button className="action" title="Undo" onClick={props.onUndo}>
-        ×
+      <button className="text" onClick={props.onUndo}>
+        Undo
       </button>
     </div>
   );

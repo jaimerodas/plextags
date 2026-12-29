@@ -6,7 +6,7 @@ channel, and every movie or show with that tag is a title in the channel. You
 edit the channels, review the queued changes, and push them all to Plex in one
 save.
 
-![The genre lineup, with the Musical channel open](docs/lineup.png)
+![The channel guide, with the Musical genre open](docs/lineup.png)
 
 Everything runs on your own machine and talks directly to your Plex Media
 Server. Nothing is sent anywhere else.
@@ -24,11 +24,11 @@ the Plex agents do not overwrite your correction on the next metadata refresh.
 
 ## Features
 
-- **Genre channels** — see every genre as a group, add and remove titles, or
-  create new genres.
+- **Genre channels** — see every genre as a group with its running time, add
+  and remove titles, and create, rename, or merge genres.
 - **Collections** — the same workflow for Plex collections, plus create,
   rename, summary edits, and delete.
-- **Staged edits** — every change queues in a tray. Nothing touches Plex until
+- **Staged edits** — every change waits in a pending list. Nothing touches Plex until
   you press Save, and one Save applies everything. Queued changes survive a
   page reload and a switch to another library.
 - **Wikipedia suggestions** — compare your genres against Wikidata and
@@ -86,35 +86,41 @@ npm run dev --prefix web                      # terminal 2
 
 ## Usage
 
+The list on the left shows every channel: genres first, then collections. The
+bar under a channel shows how many hours it holds. Sort the list by name, by
+hours, or by the number of suggestions to review. Click **Genres** or
+**Collections** to fold that group. If the bars show titles and not hours, use
+**Refresh library** in the ⋯ menu once.
+
+The search box finds titles and channels. Press `/` to jump to it.
+
 ### Genres
 
-Open a channel to see its titles. The × on a row queues a removal. The input
-at the bottom of a channel adds a title. **+ New channel** creates a genre.
-Click a title to edit all of its genres and collections in one modal.
+Open a channel to see its titles. The × on a title queues a removal, and
+**Add a title** queues an addition. **Rename** and **Merge into…** move every
+title in the channel to another genre. **New** creates a genre. Click a title
+to edit all of its genres and collections in one place.
 
-The tray at the bottom shows every queued change. **Save to Plex** writes them
-all, then re-downloads the library, so the app shows what actually stuck. A
-change that did not stick stays in the tray.
+The top bar counts the pending changes. Click the count to see the list and
+undo single changes. **Save to Plex** writes them all, then re-downloads the
+library, so the app shows what actually stuck. A change that did not stick
+stays pending.
 
 ### Collections
 
-![The Collections tab, with one collection open](docs/collections.png)
+![The channel guide, with the Star Wars collection open](docs/collections.png)
 
-The **Collections** tab lists each collection in the section as a card. The
-cards work like genre channels, with more controls:
+Collections work like genre channels, with these differences:
 
-- Add and remove titles with the same staged edits as genres.
-- **+ New collection** stages a new collection. Plex creates it when the first
-  member is saved, so a staged collection with no members is dropped at Save.
-- The ✎ button renames a collection. A rename keeps the poster, the members,
-  and the sort order.
+- **New** stages a new collection. Plex creates it when the first member is
+  saved, so a staged collection with no members is dropped at Save.
+- **Rename** keeps the poster, the members, and the sort order.
 - Click the summary text to edit it.
-- The × button on a card stages a delete. The card stays visible with an undo
-  until you save. CAUTION: A saved delete is permanent on Plex.
+- **Delete** stages a delete, with an undo until you save. CAUTION: A saved
+  delete is permanent on Plex.
 
-Smart collections show a "smart" badge and are read-only. The tray shows
-collection changes with a ⊞ prefix, next to the genre changes, and one Save
-applies everything.
+Smart collections show a "smart" badge and are read-only. The list of pending
+changes marks collection changes with a ⊞ prefix.
 
 ### Suggestions from Wikipedia
 
@@ -122,12 +128,20 @@ Click **Refresh evidence** in the ⋯ menu once. In about 40 seconds for a few
 hundred titles, PlexTags downloads what Wikidata and the English Wikipedia say
 about every title's genre. After that everything is local.
 
-Each title then shows suggested additions and removals, with the Wikipedia
-lead sentence next to them, so you can judge instead of trust. **Accept**
-queues the change into the normal tray. **Dismiss** hides that suggestion for
-good. The **Review** tab walks through every title with open suggestions.
+Each channel then shows the titles that belong in it and the titles that do
+not, with the Wikipedia lead sentence next to them, so you can judge instead of
+trust. **Add** and **Remove** queue the change with your other edits.
+**Dismiss** and **Keep** hide that suggestion for good. Sort the channels by
+**Most to review** to work through all of them.
 
-The suggestions are deliberately conservative. An addition needs both sources
+The suggestions aim for one to three genres per title. **Too many genres**, at
+the top of the channel list, shows every title over that limit with the list it
+would end up with. The genres that Wikipedia puts in its opening sentence rank
+highest, then the ones that both sources list. A tie is marked as a close call.
+Family and Animation are never cut to meet the limit. A title that already has
+three genres gets a swap instead of a fourth genre.
+
+The suggestions are also conservative. An addition needs both sources
 to agree. A removal needs both sources present, specific, and silent on the
 tag. A removal is never offered if it would leave a title with no genres, or
 for genres that Wikidata does not record (Wikidata calls *Cars* "buddy,
@@ -194,8 +208,9 @@ web/                  React + TypeScript + Vite frontend
   src/api.ts          typed fetch wrappers for the backend
   src/state/edits.ts  pending-edit model and the tag->channel grouping
   src/state/collections.ts  staged collection operations and their rules
+  src/state/guide.ts  the channel list: sizes, suggestions, and sorting
   src/state/staged.ts  keeps staged work across reloads and library loads
-  src/views/          Auth, Lineup, Collections, TitleEditor, EditsTray
+  src/views/          Auth, Guide, ChannelPane, TitleEditor, EditsTray, and small parts
 study/                offline audit of Plex genres vs Wikidata/Wikipedia
 
 data/                 gitignored: config.json (client id, Plex token, chosen

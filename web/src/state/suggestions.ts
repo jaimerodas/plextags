@@ -1,5 +1,5 @@
 import type { Dismissed, Item, Suggestion } from "../api";
-import type { Edits } from "./edits";
+import { effectiveTags, queueAdd, queueRemove, type Edits } from "./edits.ts";
 
 /**
  * Suggestions are computed on the server, where the guards in
@@ -7,19 +7,20 @@ import type { Edits } from "./edits";
  * file only hides suggestions that are no longer relevant:
  *
  *   - ones the user already queued in the edits tray, so accepting a suggestion
- *     makes it disappear immediately instead of after the next save, and
- *   - ones the user dismissed.
+ *     makes it disappear immediately instead of after the next save,
+ *   - ones the user dismissed, and
+ *   - ones about the genre limit that queued edits already settled.
  *
  * Keeping the judgement server-side and the filtering client-side is what stops
  * the two implementations drifting apart.
  */
 
 export interface LiveSuggestion extends Suggestion {
-  add: string[];
-  remove: string[];
+  /** The title has more genres than the limit right now, queued edits included. */
+  over: boolean;
 }
 
-/** The title's evidence minus what is queued or dismissed; null without any. */
+/** The title's evidence minus what is settled or dismissed; null without any. */
 export function liveFor(
   item: Item,
   suggestion: Suggestion | undefined,
@@ -27,61 +28,50 @@ export function liveFor(
   dismissed: Dismissed,
 ): LiveSuggestion | null {
   if (!suggestion) return null;
-  const pending = edits.get(item.ratingKey);
+  const s = suggestion;
+  const tags = new Set(effectiveTags(item, edits, item.genres));
   const off = dismissed[item.ratingKey];
+  const canAdd = (g: string) => !tags.has(g) && !off?.add.includes(g);
+  const canDrop = (g: string) => tags.has(g) && !off?.remove.includes(g);
 
-  const add = suggestion.add.filter(
-    (g) => !pending?.add.has(g) && !off?.add.includes(g),
-  );
-  const remove = suggestion.remove.filter(
-    (g) => !pending?.remove.has(g) && !off?.remove.includes(g),
-  );
-  return { ...suggestion, add, remove };
+  const remove = s.remove.filter(canDrop);
+  const size = tags.size - remove.length;
+  return {
+    ...s,
+    remove,
+    add: s.add.filter(canAdd).slice(0, Math.max(0, s.limit - size)),
+    trim: s.trim.filter(canDrop).slice(0, Math.max(0, size - s.limit)),
+    swap: Object.fromEntries(
+      Object.entries(s.swap).filter(
+        ([g, old]) => size <= s.limit && canAdd(g) && canDrop(old),
+      ),
+    ),
+    over: tags.size > s.limit,
+  };
 }
+
+/** Everything the sources would take off the title. */
+export const cutsOf = (s: LiveSuggestion) => [...s.remove, ...s.trim];
+
+/** Everything they would put on it, swaps included. */
+export const addsOf = (s: LiveSuggestion) => [...s.add, ...Object.keys(s.swap)];
 
 /** `liveFor`, but null when nothing is left to accept or dismiss. */
-function visibleFor(...args: Parameters<typeof liveFor>): LiveSuggestion | null {
+export function visibleFor(...args: Parameters<typeof liveFor>): LiveSuggestion | null {
   const v = liveFor(...args);
-  return v && v.add.length + v.remove.length > 0 ? v : null;
+  return v && cutsOf(v).length + addsOf(v).length > 0 ? v : null;
 }
 
-/** How many actionable suggestions a title has right now. */
-export function countFor(
+/** Queue one suggestion. A swap queues both of its halves. */
+export function accept(
+  edits: Edits,
   item: Item,
-  suggestion: Suggestion | undefined,
-  edits: Edits,
-  dismissed: Dismissed,
-): number {
-  const v = visibleFor(item, suggestion, edits, dismissed);
-  return v ? v.add.length + v.remove.length : 0;
-}
-
-/** Every title with outstanding suggestions, most first — drives the review queue.
- *
- * The sort deliberately weighs the *server's* suggestion counts, not the live
- * filtered ones: judging one row of a title must not move that title's card.
- * Ranking by the live count meant dismissing one of two suggestions demoted the
- * card past every other title, which reads as "both got dismissed" — the
- * remaining row is still there, just forty cards away. Order therefore only
- * changes when the evidence or the library does.
- */
-export function queueFor(
-  items: Item[],
-  suggestions: Record<string, Suggestion>,
-  edits: Edits,
-  dismissed: Dismissed,
-): { item: Item; suggestion: LiveSuggestion }[] {
-  const out: { item: Item; suggestion: LiveSuggestion }[] = [];
-  for (const item of items) {
-    const v = visibleFor(item, suggestions[item.ratingKey], edits, dismissed);
-    if (v) out.push({ item, suggestion: v });
-  }
-  const rank = (item: Item) => {
-    const s = suggestions[item.ratingKey];
-    return s ? s.add.length + s.remove.length : 0;
-  };
-  return out.sort(
-    (a, b) =>
-      rank(b.item) - rank(a.item) || a.item.title.localeCompare(b.item.title),
-  );
+  s: LiveSuggestion | undefined,
+  genre: string,
+  direction: "add" | "remove",
+): Edits {
+  if (direction === "remove") return queueRemove(edits, item, genre, item.genres);
+  const old = s?.swap[genre];
+  const next = old ? queueRemove(edits, item, old, item.genres) : edits;
+  return queueAdd(next, item, genre, item.genres);
 }

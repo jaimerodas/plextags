@@ -7,6 +7,10 @@ export interface Item {
   genres: string[];
   /** Collections this item belongs to. Optional: stale or seeded caches predate this field. */
   collections?: string[];
+  /** Total running time. Missing in caches from before the field existed. */
+  minutes?: number | null;
+  /** The genre list is locked in Plex, i.e. someone corrected it before. */
+  locked?: boolean;
   /** False when the detail fetch failed, so both tag lists may be cut short. */
   complete?: boolean;
 }
@@ -74,8 +78,18 @@ export interface ApplyResult {
 
 /** What the outside sources imply for one title, already guard-filtered. */
 export interface Suggestion {
+  /** Additions there is room for under `limit`. */
   add: string[];
+  /** Genres the sources contradict. */
   remove: string[];
+  /** The most genres a title should have. */
+  limit: number;
+  /** Genres that are right but over the limit, weakest first. */
+  trim: string[];
+  /** The part of `trim` that only lost on a tie. */
+  close: string[];
+  /** Addition -> the weaker genre it would replace, for a title that is full. */
+  swap: Record<string, string>;
   /** Genres outside sources under-assert (Family, Adventure) — shown, never auto-suggested. */
   removeSoft: string[];
   /** Real genres with no Plex equivalent, e.g. "spy", "neo-noir". */
@@ -170,8 +184,8 @@ export const api = {
   evidenceRefreshStatus: () => req<EvidenceJob>("/api/evidence/refresh"),
   dismiss: (ratingKey: string, genre: string, direction: "add" | "remove") =>
     req<Dismissed>("/api/dismissals", post({ ratingKey, genre, direction })),
-  undismiss: (ratingKey: string) =>
-    req<Dismissed>(`/api/dismissals/${ratingKey}`, { method: "DELETE" }),
+  undismiss: (ratingKey: string, genre: string, direction: "add" | "remove") =>
+    req<Dismissed>("/api/dismissals/undo", post({ ratingKey, genre, direction })),
   apply: (
     sectionId: string,
     kind: Kind,

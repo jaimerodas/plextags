@@ -101,7 +101,7 @@ export function buildChannels(
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Item's tag list with pending edits applied (for the title editor). */
+/** Item's tag list with pending edits applied. */
 export function effectiveTags(
   item: Item,
   edits: Edits,
@@ -110,6 +110,27 @@ export function effectiveTags(
   const d = edits.get(item.ratingKey);
   if (!d) return current;
   return [...current.filter((g) => !d.remove.has(g)), ...d.add];
+}
+
+/**
+ * Queue moving every title tagged `from` over to `to`. Plex has no genre object
+ * to rename, so renaming and merging genres are both exactly this.
+ */
+export function moveTag(
+  edits: Edits,
+  items: Item[],
+  from: string,
+  to: string,
+  getTags: (item: Item) => string[],
+): Edits {
+  let next = edits;
+  for (const item of items) {
+    const current = getTags(item);
+    if (!effectiveTags(item, next, current).includes(from)) continue;
+    next = queueRemove(next, item, from, current);
+    next = queueAdd(next, item, to, current);
+  }
+  return next;
 }
 
 export function editCount(edits: Edits): number {

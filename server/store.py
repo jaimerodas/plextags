@@ -78,9 +78,11 @@ def dismiss(rating_key: str, genre: str, direction: str) -> dict:
     return data
 
 
-def undismiss(rating_key: str) -> dict:
+def undismiss(rating_key: str, genre: str, direction: str) -> dict:
     data = load_dismissed()
-    data.pop(rating_key, None)
+    entry = data.get(rating_key, {}).get(direction, [])
+    if genre in entry:
+        entry.remove(genre)
     _save_json(DISMISSED_PATH, data)
     return data
 
